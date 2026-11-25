@@ -122,10 +122,13 @@ export const removeSavedCar = async (req, res, next) => {
 
 /* ================= CRM / ADMIN ================= */
 
+// Escape user input before building a regex (prevents ReDoS / regex injection)
+const escapeRegex = (str) => str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
 export const listCustomers = async (req, res, next) => {
     try {
-        const page = Number(req.query.page) || 1;
-        const limit = Number(req.query.limit) || 20;
+        const page = Math.max(1, Number(req.query.page) || 1);
+        const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 20));
         const skip = (page - 1) * limit;
 
         const { search, source, city, interestedIn, isActive, sort } = req.query;
@@ -138,7 +141,7 @@ export const listCustomers = async (req, res, next) => {
         };
 
         if (source) matchFilter.source = source;
-        if (city) matchFilter.city = new RegExp(city, "i");
+        if (city) matchFilter.city = { $regex: escapeRegex(city), $options: "i" };
         if (interestedIn) matchFilter.interestedIn = interestedIn;
 
         if (isActive !== undefined && isActive !== "") {
@@ -146,11 +149,12 @@ export const listCustomers = async (req, res, next) => {
         }
 
         if (search) {
+            const safe = escapeRegex(search);
             matchFilter.$or = [
-                { name: new RegExp(search, "i") },
-                { phone: new RegExp(search, "i") },
-                { email: new RegExp(search, "i") },
-                { customerNumber: new RegExp(search, "i") },
+                { name: { $regex: safe, $options: "i" } },
+                { phone: { $regex: safe, $options: "i" } },
+                { email: { $regex: safe, $options: "i" } },
+                { customerNumber: { $regex: safe, $options: "i" } },
             ];
         }
 
@@ -163,16 +167,6 @@ export const listCustomers = async (req, res, next) => {
         else if (sort === "recent") sortOptions = { createdAt: -1 };
 
         // ==========================================
-        // 3. AGGREGATION PIPELINE  (same as before)
-        // ==========================================
-        const pipeline = [
-            { $match: matchFilter },
-            { $sort: sortOptions },
-            { $skip: skip },
-            { $limit: limit },
-        ];
-
-        // ==========================================
         // 4. COUNTS FILTER — interestedIn hata do
         // ==========================================
         const countsFilter = { ...matchFilter };
@@ -181,16 +175,32 @@ export const listCustomers = async (req, res, next) => {
         const INTERESTED_IN = ["buy", "sell", "find", "other"];
 
         // ==========================================
-        // 5. RUN ALL THREE IN PARALLEL
+        // 5. SINGLE AGGREGATION — data + total + interest counts in one scan
         // ==========================================
-        const [data, total, interestAgg] = await Promise.all([
-            Customer.aggregate(pipeline),
-            Customer.countDocuments(matchFilter),
-            Customer.aggregate([
-                { $match: countsFilter },
-                { $group: { _id: "$interestedIn", count: { $sum: 1 } } },
-            ]),
+        const [facet] = await Customer.aggregate([
+            {
+                $facet: {
+                    data: [
+                        { $match: matchFilter },
+                        { $sort: sortOptions },
+                        { $skip: skip },
+                        { $limit: limit },
+                    ],
+                    total: [
+                        { $match: matchFilter },
+                        { $count: "count" },
+                    ],
+                    interestAgg: [
+                        { $match: countsFilter },
+                        { $group: { _id: "$interestedIn", count: { $sum: 1 } } },
+                    ],
+                },
+            },
         ]);
+
+        const data = facet?.data || [];
+        const total = facet?.total?.[0]?.count || 0;
+        const interestAgg = facet?.interestAgg || [];
 
         // ==========================================
         // 6. ZERO-FILL COUNTS
@@ -219,7 +229,6 @@ export const listCustomers = async (req, res, next) => {
         next(err);
     }
 };
-
 export const getCustomer = async (req, res, next) => {
     try {
         const customer = await Customer.findById(req.params.id)
@@ -516,115 +525,115 @@ export async function getMyReservedCars(req, res) {
 
 // Only important, business-relevant fields
 const CSV_COLUMNS = [
-  { key: "customerNumber",  label: "Customer Number" },
-  { key: "name",            label: "Name" },
-  { key: "phone",           label: "Phone" },
-  { key: "alternatePhone",  label: "Alternate Phone" },
-  { key: "email",           label: "Email" },
-  { key: "isVerified",      label: "Verified" },
+    { key: "customerNumber", label: "Customer Number" },
+    { key: "name", label: "Name" },
+    { key: "phone", label: "Phone" },
+    { key: "alternatePhone", label: "Alternate Phone" },
+    { key: "email", label: "Email" },
+    { key: "isVerified", label: "Verified" },
 
-  // Location
-  { key: "city",            label: "City" },
-  { key: "state",           label: "State" },
-  { key: "country",         label: "Country" },
-  { key: "address",         label: "Address" },
-  { key: "pincode",         label: "Pincode" },
+    // Location
+    { key: "city", label: "City" },
+    { key: "state", label: "State" },
+    { key: "country", label: "Country" },
+    { key: "address", label: "Address" },
+    { key: "pincode", label: "Pincode" },
 
-  // Business
-  { key: "source",          label: "Source" },
-  { key: "interestedIn",    label: "Interested In" },
-  { key: "savedCars",       label: "Saved Cars Count" },
-  { key: "notes",           label: "Notes" },
+    // Business
+    { key: "source", label: "Source" },
+    { key: "interestedIn", label: "Interested In" },
+    { key: "savedCars", label: "Saved Cars Count" },
+    { key: "notes", label: "Notes" },
 
-  // Status / dates
-  { key: "lastContactedAt", label: "Last Contacted At" },
-  { key: "isActive",        label: "Is Active" },
-  { key: "createdAt",       label: "Created At" },
+    // Status / dates
+    { key: "lastContactedAt", label: "Last Contacted At" },
+    { key: "isActive", label: "Is Active" },
+    { key: "createdAt", label: "Created At" },
 ];
 
 // CSV escaping
 const esc = (val) => {
-  if (val === null || val === undefined) return "";
-  let s = String(val);
-  if (s.includes('"') || s.includes(",") || s.includes("\n") || s.includes("\r")) {
-    s = '"' + s.replace(/"/g, '""') + '"';
-  }
-  return s;
+    if (val === null || val === undefined) return "";
+    let s = String(val);
+    if (s.includes('"') || s.includes(",") || s.includes("\n") || s.includes("\r")) {
+        s = '"' + s.replace(/"/g, '""') + '"';
+    }
+    return s;
 };
 
 const fmtDate = (d) => (d ? new Date(d).toISOString() : "");
 
 export const exportCustomersCSV = async (req, res) => {
-  try {
-    const { source, interestedIn, isVerified, city, from, to, search } = req.query;
+    try {
+        const { source, interestedIn, isVerified, city, from, to, search } = req.query;
 
-    const filter = { deletedAt: null };
+        const filter = { deletedAt: null };
 
-    if (source)        filter.source       = { $in: [].concat(source) };
-    if (interestedIn)  filter.interestedIn = { $in: [].concat(interestedIn) };
-    if (city)          filter.city         = { $regex: city, $options: "i" };
+        if (source) filter.source = { $in: [].concat(source) };
+        if (interestedIn) filter.interestedIn = { $in: [].concat(interestedIn) };
+        if (city) filter.city = { $regex: city, $options: "i" };
 
-    if (isVerified !== undefined && isVerified !== "") {
-      filter.isVerified = isVerified === "true" || isVerified === true;
+        if (isVerified !== undefined && isVerified !== "") {
+            filter.isVerified = isVerified === "true" || isVerified === true;
+        }
+
+        if (from || to) {
+            filter.createdAt = {};
+            if (from) filter.createdAt.$gte = new Date(from);
+            if (to) filter.createdAt.$lte = new Date(to);
+        }
+
+        if (search) {
+            filter.$or = [
+                { customerNumber: { $regex: search, $options: "i" } },
+                { name: { $regex: search, $options: "i" } },
+                { phone: { $regex: search, $options: "i" } },
+                { email: { $regex: search, $options: "i" } },
+            ];
+        }
+
+        const customers = await Customer.find(filter)
+            .select("-password -otp -otpExpires -otpAttempts -otpLastSentAt -refreshTokenHash")
+            .sort({ createdAt: -1 })
+            .lean();
+
+        const rows = customers.map((c) => ({
+            customerNumber: c.customerNumber,
+            name: c.name,
+            phone: c.phone,
+            alternatePhone: c.alternatePhone || "",
+            email: c.email || "",
+            isVerified: c.isVerified ? "Yes" : "No",
+
+            city: c.city || "",
+            state: c.state || "",
+            country: c.country || "",
+            address: c.address || "",
+            pincode: c.pincode || "",
+
+            source: c.source,
+            interestedIn: c.interestedIn,
+            savedCars: Array.isArray(c.savedCars) ? c.savedCars.length : 0,
+            notes: c.notes || "",
+
+            lastContactedAt: fmtDate(c.lastContactedAt),
+            isActive: c.isActive ? "Yes" : "No",
+            createdAt: fmtDate(c.createdAt),
+        }));
+
+        const header = CSV_COLUMNS.map((c) => esc(c.label)).join(",");
+        const body = rows.map((r) => CSV_COLUMNS.map((c) => esc(r[c.key])).join(",")).join("\r\n");
+
+        const csv = "\uFEFF" + header + "\r\n" + body; // BOM for Excel UTF-8
+
+        const filename = `customers_export_${new Date().toISOString().slice(0, 10)}.csv`;
+
+        res.setHeader("Content-Type", "text/csv; charset=utf-8");
+        res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
+        res.setHeader("Cache-Control", "no-store");
+        return res.status(200).send(csv);
+    } catch (err) {
+        console.error("exportCustomersCSV error:", err);
+        return res.status(500).json({ success: false, message: "Failed to export customers" });
     }
-
-    if (from || to) {
-      filter.createdAt = {};
-      if (from) filter.createdAt.$gte = new Date(from);
-      if (to)   filter.createdAt.$lte = new Date(to);
-    }
-
-    if (search) {
-      filter.$or = [
-        { customerNumber: { $regex: search, $options: "i" } },
-        { name:           { $regex: search, $options: "i" } },
-        { phone:          { $regex: search, $options: "i" } },
-        { email:          { $regex: search, $options: "i" } },
-      ];
-    }
-
-    const customers = await Customer.find(filter)
-      .select("-password -otp -otpExpires -otpAttempts -otpLastSentAt -refreshTokenHash")
-      .sort({ createdAt: -1 })
-      .lean();
-
-    const rows = customers.map((c) => ({
-      customerNumber:  c.customerNumber,
-      name:            c.name,
-      phone:           c.phone,
-      alternatePhone:  c.alternatePhone || "",
-      email:           c.email || "",
-      isVerified:      c.isVerified ? "Yes" : "No",
-
-      city:            c.city || "",
-      state:           c.state || "",
-      country:         c.country || "",
-      address:         c.address || "",
-      pincode:         c.pincode || "",
-
-      source:          c.source,
-      interestedIn:    c.interestedIn,
-      savedCars:       Array.isArray(c.savedCars) ? c.savedCars.length : 0,
-      notes:           c.notes || "",
-
-      lastContactedAt: fmtDate(c.lastContactedAt),
-      isActive:        c.isActive ? "Yes" : "No",
-      createdAt:       fmtDate(c.createdAt),
-    }));
-
-    const header = CSV_COLUMNS.map((c) => esc(c.label)).join(",");
-    const body   = rows.map((r) => CSV_COLUMNS.map((c) => esc(r[c.key])).join(",")).join("\r\n");
-
-    const csv = "\uFEFF" + header + "\r\n" + body; // BOM for Excel UTF-8
-
-    const filename = `customers_export_${new Date().toISOString().slice(0, 10)}.csv`;
-
-    res.setHeader("Content-Type", "text/csv; charset=utf-8");
-    res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
-    res.setHeader("Cache-Control", "no-store");
-    return res.status(200).send(csv);
-  } catch (err) {
-    console.error("exportCustomersCSV error:", err);
-    return res.status(500).json({ success: false, message: "Failed to export customers" });
-  }
 };

@@ -11,6 +11,7 @@ import { captureLocation } from "../services/geolocation.service.js";
 import Brand from "../models/Brand.js"
 import Reservation from "../models/Reservation.js";
 import Sale from "../models/Sale.js"
+import { wa } from "../utils/whatsapp.js"
 
 
 const STAGE_RANK = {
@@ -48,6 +49,8 @@ export const publicCreateLead = async (req, res, next) => {
         // NOTE: Agar deleted vehicle ko bhi allow karna hai to .setOptions({ skipMiddleware: true }) use karein
         const vehicle = await Vehicle.findOne({ _id: vehicleId, deletedAt: null });
         if (!vehicle) return fail(res, `Vehicle not found (id: ${vehicleId})`, 404);
+
+        const carName = `${vehicle.brand} ${vehicle.model}`;
 
         // 4. Resolve / create customer
         let customer = await Customer.findOne({
@@ -209,6 +212,9 @@ export const publicCreateLead = async (req, res, next) => {
             meta: { source: lead.source, campaign: campaign?._id || null, utmCampaign: attribution?.utmCampaign || null },
         });
 
+        const mobile = customer.phone.startsWith('+') ? customer.phone : `+91${customer.phone}`;
+
+        await wa.sendLeadCreateMessage(mobile, customer.name, carName);
         // 13. Success response
         return ok(res, { lead, isDuplicate: false, campaignMatched: !!campaign }, "Enquiry submitted successfully", 201);
 
@@ -217,201 +223,13 @@ export const publicCreateLead = async (req, res, next) => {
         next(err);
     }
 };
-// export const publicCreateLead = async (req, res, next) => {
-//     try {
-//         // 1. Extract Attribution & Location using Services
-//         const attribution = extractAttribution(req);
-//         const { ip, location } = captureLocation(req);  // getClientIp + resolveLocation combined
 
-//         const {
-//             name, phone, email, city,
-//             vehicle: vehicleId,
-//             vehicleBrand, vehicleModel, source, leadType,
-//             requirement, budgetMin, budgetMax, notes, campaignId,
-//         } = req.body;
-
-//         // 2. Validate required fields
-//         if (!name || !phone) return fail(res, "Name and phone are required", 400);
-//         if (!vehicleId) return fail(res, "Vehicle ID is required", 400);
-//         if (!mongoose.isValidObjectId(vehicleId)) return fail(res, "Invalid vehicle ID format", 400);
-
-//         // 3. Validate Vehicle
-//         const vehicle = await Vehicle.findById(vehicleId);
-//         if (!vehicle) return fail(res, `Vehicle not found (id: ${vehicleId})`, 404);
-
-//         // 4. Resolve / create customer — name-aware
-//         let customer = await Customer.findOne({
-//             phone,
-//             name: new RegExp(`^${name.trim()}$`, "i"),
-//         });
-
-//         if (!customer) {
-//             customer = await Customer.create({
-//                 name, phone, email, city,
-//                 source: source || "direct_website",
-//                 attribution: attribution || {},
-//                 ipAddress: ip, // ✅ From service
-//                 ipLocation: location, // ✅ From service
-//             });
-//         } else {
-//             // ✅ Update customer's location/attribution if missing on re-enquiry
-//             let customerUpdated = false;
-//             if (!customer.ipLocation?.city && location?.city) {
-//                 customer.ipLocation = location;
-//                 customerUpdated = true;
-//             }
-//             if (ip && customer.ipAddress !== ip) {
-//                 customer.ipAddress = ip;
-//                 customerUpdated = true;
-//             }
-//             if (customerUpdated) await customer.save();
-//         }
-
-//         // 5. Resolve campaign
-//         let campaign = null;
-//         if (attribution?.utmCampaign) {
-//             campaign = await Campaign.findOne({ "utm.campaign": attribution.utmCampaign }).select("_id");
-//         }
-//         if (!campaign && campaignId && mongoose.isValidObjectId(campaignId)) {
-//             campaign = await Campaign.findById(campaignId).select("_id");
-//         }
-
-//         // 6. Resolve brand
-//         let brandId = null;
-//         if (vehicle.brand && mongoose.isValidObjectId(vehicle.brand)) {
-//             brandId = vehicle.brand;
-//         } else if (vehicle.brand || vehicleBrand) {
-//             const brandName = vehicle.brand || vehicleBrand;
-//             const brandDoc = await Brand.findOne({ name: new RegExp(`^${brandName.trim()}$`, "i") }).select("_id");
-//             brandId = brandDoc?._id || null;
-//         }
-
-//         // 7. Handle Source Enum 
-//         const allowedLeadSources = [
-//             "google_ads", "facebook_ads", "instagram", "organic",
-//             "direct_website", "whatsapp", "phone", "walk_in",
-//             "referral", "manual", "other",
-//         ];
-//         let leadSource = "direct_website";
-//         if (source && allowedLeadSources.includes(source)) {
-//             leadSource = source;
-//         } else if (attribution?.latestTouchSource) {
-//             // ✅ Fallback to attribution-derived source if not sent explicitly
-//             leadSource = attribution.latestTouchSource;
-//         }
-
-//         // 8. Handle Budget
-//         const finalBudget = budgetMax || budgetMin || null;
-
-//         // 9. Duplicate lead detection (within 30 days)
-//         const since = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
-//         const existingLead = await Lead.findOne({
-//             customer: customer._id,
-//             vehicle: vehicle._id,
-//             createdAt: { $gte: since },
-//             status: { $nin: ["Won", "Lost"] },
-//         }).sort({ createdAt: -1 });
-
-//         if (existingLead) {
-//             // Update existing lead
-//             if (attribution) {
-//                 existingLead.attribution = {
-//                     ...existingLead.attribution,
-//                     ...attribution,
-//                     latestTouchAt: new Date()
-//                 };
-//             }
-//             if (campaign && !existingLead.campaign) existingLead.campaign = campaign._id;
-//             if (requirement) existingLead.requirement = requirement;
-//             if (notes) existingLead.notes = [existingLead.notes, notes].filter(Boolean).join("\n");
-//             if (finalBudget) existingLead.budget = finalBudget;
-
-//             // ✅ Update location on existing lead
-//             if (location?.city || city) {
-//                 existingLead.location = {
-//                     country: location?.country || existingLead.location?.country || null,
-//                     state: location?.state || existingLead.location?.state || null,
-//                     city: city || location?.city || existingLead.location?.city || null,
-//                 };
-//                 existingLead.ipAddress = ip || existingLead.ipAddress;
-//             }
-
-//             await existingLead.save();
-
-//             await LeadActivity.create({
-//                 lead: existingLead._id, customer: customer._id,
-//                 type: "system", title: "Customer re-enquired",
-//                 description: "Duplicate enquiry captured and merged",
-//                 meta: { attribution: attribution || {}, vehicle: vehicle._id, campaign: campaign?._id || null },
-//             });
-
-//             await existingLead.populate([
-//                 { path: "customer", select: "name phone email city" },
-//                 { path: "vehicle", select: "brand model year price stockId" },
-//                 { path: "brand", select: "name" },
-//                 { path: "campaign", select: "name" }
-//             ]);
-
-//             return ok(res, { lead: existingLead, isDuplicate: true }, "Enquiry linked to existing lead", 200);
-//         }
-
-//         // 10. Create new lead
-//         const lead = await Lead.create({
-//             customer: customer._id,
-//             vehicle: vehicle._id,
-//             campaign: campaign?._id || null,
-//             enquiryType: leadType || "Purchase",
-//             source: leadSource,
-//             requirement,
-//             interestedVehicle: vehicleModel || vehicle.model || "Unknown",
-//             brand: brandId,
-//             budget: finalBudget,
-//             notes,
-//             attribution: {
-//                 ...(attribution || {}),
-//                 firstTouchAt: new Date(),
-//                 latestTouchAt: new Date(),
-//             },
-//             // ✅ Location Priority: Form City > IP Location > Customer's saved location
-//             location: {
-//                 country: location?.country || customer.ipLocation?.country || null,
-//                 state: location?.state || customer.ipLocation?.state || null,
-//                 city: city || location?.city || customer.ipLocation?.city || customer.city || null,
-//             },
-//             ipAddress: ip,
-//             createdBy: null, updatedBy: null,
-//         });
-
-//         // 11. Populate response
-//         await lead.populate([
-//             { path: "customer", select: "name phone email city" },
-//             { path: "vehicle", select: "brand model year price stockId" },
-//             { path: "brand", select: "name" },
-//             { path: "campaign", select: "name" }
-//         ]);
-
-//         // 12. Log activity
-//         await LeadActivity.create({
-//             lead: lead._id, customer: customer._id,
-//             type: "system", title: "Lead created",
-//             description: `Lead created from ${lead.source}`,
-//             meta: { source: lead.source, campaign: campaign?._id || null, utmCampaign: attribution?.utmCampaign || null },
-//         });
-
-//         // 13. Success response
-//         return ok(res, { lead, isDuplicate: false, campaignMatched: !!campaign }, "Enquiry submitted successfully", 201);
-
-//     } catch (err) {
-//         console.error("Error in publicCreateLead:", err);
-//         next(err);
-//     }
-// };
-
+const escapeRegex = (str) => str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 export const listLeads = async (req, res, next) => {
     try {
-        const page = Number(req.query.page) || 1;
-        const limit = Number(req.query.limit) || 20;
+        const page = Math.max(1, Number(req.query.page) || 1);
+        const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 20));
         const {
             status, source, assignedTo, enquiryType, priority,
             city, search, fromDate, toDate,
@@ -430,7 +248,7 @@ export const listLeads = async (req, res, next) => {
         if (source) filter.source = source;
         if (enquiryType) filter.enquiryType = enquiryType;
         if (priority) filter.priority = priority;
-        if (city) filter.city = new RegExp(city, "i");
+        if (city) filter.city = { $regex: escapeRegex(city), $options: "i" };
 
         if (fromDate || toDate) {
             filter.createdAt = {};
@@ -451,22 +269,22 @@ export const listLeads = async (req, res, next) => {
             filter.status = { $nin: ["Won", "Lost"] };
         }
 
-        // ✅ Global search across lead + customer + brand fields
         if (search) {
-            const rx = new RegExp(search.trim(), "i");
+            const rx = { $regex: escapeRegex(search.trim()), $options: "i" };
 
-            const matchedCustomers = await Customer.find({
-                $or: [
-                    { name: rx },
-                    { phone: rx },
-                    { email: rx },
-                    { city: rx },
-                ],
-            }).select("_id");
+            const [matchedCustomers, matchedBrands] = await Promise.all([
+                Customer.find({
+                    $or: [
+                        { name: rx },
+                        { phone: rx },
+                        { email: rx },
+                        { city: rx },
+                    ],
+                }).select("_id").lean(),
+                Brand.find({ name: rx }).select("_id").lean(),
+            ]);
 
             const customerIds = matchedCustomers.map((c) => c._id);
-
-            const matchedBrands = await Brand.find({ name: rx }).select("_id");
             const brandIds = matchedBrands.map((b) => b._id);
 
             filter.$or = [
@@ -494,33 +312,44 @@ export const listLeads = async (req, res, next) => {
             default: sortOptions = { createdAt: -1 };
         }
 
-        // ✅ Counts ke liye filter — status hata do, taaki har status ka count mile
         const countsFilter = { ...filter };
         delete countsFilter.status;
 
-        // ✅ Status list — agar aapke schema me enum hai toh wahi use karo
         const STATUSES = [
             "New", "Contacted", "Qualified", "Car Shared",
             "Visit Scheduled", "Test Drive", "Negotiation",
             "Reserved", "Booked", "Won", "Lost",
         ];
 
-        const [data, total, statusAgg] = await Promise.all([
+        const [data, metaFacet] = await Promise.all([
             Lead.find(filter)
                 .populate("customer", "name phone email city source")
                 .populate("vehicle", "brand model year askingPrice images slug status")
                 .populate("assignedTo", "name email role")
                 .sort(sortOptions)
                 .skip((page - 1) * limit)
-                .limit(limit),
-            Lead.countDocuments(filter),
+                .limit(limit)
+                .lean(),
             Lead.aggregate([
-                { $match: countsFilter },
-                { $group: { _id: "$status", count: { $sum: 1 } } },
+                {
+                    $facet: {
+                        total: [
+                            { $match: filter },
+                            { $count: "count" },
+                        ],
+                        statusAgg: [
+                            { $match: countsFilter },
+                            { $group: { _id: "$status", count: { $sum: 1 } } },
+                        ],
+                    },
+                },
             ]),
         ]);
 
-        // ✅ Aggregate result ko object me convert karo
+        const meta = metaFacet[0] || {};
+        const total = meta.total?.[0]?.count || 0;
+        const statusAgg = meta.statusAgg || [];
+
         const counts = STATUSES.reduce((acc, s) => {
             acc[s] = 0;
             return acc;
@@ -533,7 +362,7 @@ export const listLeads = async (req, res, next) => {
         return ok(res, {
             data,
             pagination: { total, page, limit, pages: Math.ceil(total / limit) },
-            counts,   // <-- add kiya
+            counts,
         });
     } catch (err) {
         next(err);
@@ -709,85 +538,6 @@ export const updateLead = async (req, res, next) => {
         next(err);
     }
 }
-
-// export const updateLeadStatus = async (req, res, next) => {
-//     try {
-//         const { status, note, lostReason, lostReasonCategory } = req.body;
-
-//         // 1. Validate status is allowed (Matches Mongoose Enum)
-//         const allowed = Object.keys(STAGE_RANK).concat(["Lost"]);
-//         if (!allowed.includes(status)) {
-//             return fail(res, "Invalid status", 400);
-//         }
-
-//         const lead = await Lead.findById(req.params.id);
-//         if (!lead) return fail(res, "Lead not found", 404);
-
-//         // Authorization check
-//         if (
-//             req.user.role === "sales_executive" &&
-//             String(lead.assignedTo) !== String(req.user._id)
-//         ) {
-//             return fail(res, "Not authorized", 403);
-//         }
-
-//         // 2. Forward-only Guard logic
-//         // Rule: Once Won, no further stage changes.
-//         if (lead.status === "Won" && status !== "Won") {
-//             return fail(res, "Cannot change status of a Won lead", 400);
-//         }
-
-//         // Rule: Cannot move backwards UNLESS current status is 'Lost' (allowing re-entry into pipeline)
-//         if (lead.status !== "Lost" && status !== "Lost" && status !== "Won") {
-//             const currentRank = STAGE_RANK[lead.status] ?? -1;
-//             const newRank = STAGE_RANK[status] ?? -1;
-
-//             if (newRank < currentRank) {
-//                 return fail(
-//                     res,
-//                     `Cannot move lead backward from "${lead.status}" to "${status}"`,
-//                     400
-//                 );
-//             }
-//         }
-
-//         // Prevent setting status to the exact same stage
-//         if (lead.status === status) {
-//             return ok(res, lead, `Lead is already in ${status} stage`);
-//         }
-
-//         // 3. Save the OLD status before updating
-//         const previousStatus = lead.status;
-
-//         // 4. Apply the changes
-//         lead.status = status;
-//         lead.updatedBy = req.user._id;
-
-//         // Handle Lost Reason Logic
-//         if (status === "Lost") {
-//             lead.lostReason = lostReason || lead.lostReason;
-//             lead.lostReasonCategory = lostReasonCategory || lead.lostReasonCategory;
-//         }
-
-//         // FIXED: Reset lost reason if the lead moves out of Lost stage
-//         // Hum previousStatus check kar rahe hain, kyunki lead.status ab naya ban chuka hai
-//         if (previousStatus === "Lost" && status !== "Lost") {
-//             lead.lostReason = null;
-//             lead.lostReasonCategory = null;
-//         }
-
-//         // Note: Aapke model ke pre('save') hook mein stageHistory automatic handle ho rahi hai.
-//         // Agar aap 'note' ko history mein save karna chahte hain, toh model mein hook update karein.
-
-//         await lead.save();
-//         return ok(res, lead, `Lead marked as ${status}`);
-//     } catch (err) {
-//         next(err);
-//     }
-// };
-
-// PATCH /api/v1/leads/:id/assign
-
 export const updateLeadStatus = async (req, res, next) => {
     try {
         const { status, note, lostReason, lostReasonCategory } = req.body;

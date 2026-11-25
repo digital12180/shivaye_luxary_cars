@@ -4,56 +4,10 @@ import Lead from "../models/Lead.js";
 import Vehicle from "../models/Vehicle.js"
 import { ok, fail } from "../utils/response.js";
 
-// export const listFollowUps = async (req, res, next) => {
-//     try {
-//         const page = Number(req.query.page) || 1;
-//         const limit = Number(req.query.limit) || 20;
-//         const { status, leadId, assignedTo, dueDate } = req.query;
-
-//         const filter = {};
-//         if (status) filter.status = status;
-//         if (leadId) filter.lead = leadId;
-//         if (assignedTo) filter.assignedTo = assignedTo;
-
-//         if (dueDate) {
-//             const start = new Date(dueDate);
-//             start.setHours(0, 0, 0, 0);
-//             const end = new Date(dueDate);
-//             end.setHours(23, 59, 59, 999);
-//             filter.dueDate = { $gte: start, $lte: end };
-//         }
-
-//         const [data, total] = await Promise.all([
-//             FollowUp.find(filter)
-//                 .populate({
-//                     path: "lead",
-//                     select: "leadNumber interestedVehicle status customer",
-//                     populate: {
-//                         path: "customer",
-//                         select: "name email phone city",
-//                     },
-//                 })
-//                 .populate("vehicle", "stockId brand model variant year price images slug")
-//                 .populate("assignedTo", "name")
-//                 .sort("dueDate")
-//                 .skip((page - 1) * limit)
-//                 .limit(limit),
-//             FollowUp.countDocuments(filter),
-//         ]);
-
-//         return ok(res, {
-//             data,
-//             pagination: { total, page, limit, pages: Math.ceil(total / limit) },
-//         });
-//     } catch (err) {
-//         next(err);
-//     }
-// };
-
 export const listFollowUps = async (req, res, next) => {
     try {
-        const page = Number(req.query.page) || 1;
-        const limit = Number(req.query.limit) || 20;
+        const page = Math.max(1, Number(req.query.page) || 1);
+        const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 20));
         const { status, leadId, assignedTo, dueDate } = req.query;
 
         const filter = {
@@ -77,7 +31,12 @@ export const listFollowUps = async (req, res, next) => {
 
         const STATUSES = ["Upcoming", "Completed", "Missed", "Cancelled"];
 
-        const [rawData, total, statusAgg] = await Promise.all([
+        // ✅ Compute startOfToday BEFORE the queries so both the count facet
+        //    and the JS shift use the exact same instant.
+        const startOfToday = new Date();
+        startOfToday.setHours(0, 0, 0, 0);
+
+        const [rawData, metaFacet] = await Promise.all([
             FollowUp.find(filter)
                 .populate({
                     path: "lead",
@@ -90,17 +49,40 @@ export const listFollowUps = async (req, res, next) => {
                 .skip((page - 1) * limit)
                 .limit(limit)
                 .lean(),
-            FollowUp.countDocuments(filter),
+
+            // ✅ ONE aggregation: total + status buckets + overdue-Upcoming count
             FollowUp.aggregate([
-                { $match: countsFilter },
-                { $group: { _id: "$status", count: { $sum: 1 } } },
+                {
+                    $facet: {
+                        total: [
+                            { $match: filter },
+                            { $count: "count" },
+                        ],
+                        statusAgg: [
+                            { $match: countsFilter },
+                            { $group: { _id: "$status", count: { $sum: 1 } } },
+                        ],
+                        overdueUpcoming: [
+                            {
+                                $match: {
+                                    ...countsFilter,
+                                    status: "Upcoming",
+                                    dueDate: { $lt: startOfToday },
+                                },
+                            },
+                            { $count: "count" },
+                        ],
+                    },
+                },
             ]),
         ]);
 
-        // ── Defensive: overdue "Upcoming" → "Missed" (list ke liye) ──
-        const startOfToday = new Date();
-        startOfToday.setHours(0, 0, 0, 0);
+        const meta = metaFacet[0] || {};
+        const total = meta.total?.[0]?.count || 0;
+        const statusAgg = meta.statusAgg || [];
+        const overdueUpcomingCount = meta.overdueUpcoming?.[0]?.count || 0;
 
+        // ── Defensive: overdue "Upcoming" → "Missed" (list ke liye) ──
         const data = rawData.map((fu) => {
             if (
                 fu.status === "Upcoming" &&
@@ -124,12 +106,6 @@ export const listFollowUps = async (req, res, next) => {
         });
 
         // ✅ Defensive shift counts me bhi: overdue Upcoming ko Missed me move karo
-        const overdueUpcomingCount = await FollowUp.countDocuments({
-            ...countsFilter,
-            status: "Upcoming",
-            dueDate: { $lt: startOfToday },
-        });
-
         if (overdueUpcomingCount > 0) {
             counts.Upcoming = Math.max(0, counts.Upcoming - overdueUpcomingCount);
             counts.Missed = counts.Missed + overdueUpcomingCount;
@@ -144,7 +120,6 @@ export const listFollowUps = async (req, res, next) => {
         next(err);
     }
 };
-
 
 export const createFollowUp = async (req, res, next) => {
     try {

@@ -338,7 +338,7 @@ export const createReservationManual = async (req, res, next) => {
             amountPaid: 0,
             amountDue: finalDepositAmount,
             paymentCheck: "Pending",
-            paymentStatus: "pending",           // ✅ FIX: keep in sync
+            paymentStatus: "pending",           
             status: "Active",
             transactionReference,
             cancellationRefund,
@@ -347,7 +347,6 @@ export const createReservationManual = async (req, res, next) => {
             updatedBy: req.user._id,
         });
 
-        // ✅ FIX P1: Removed — vehicle should NOT be marked "Reserved" here.
         // Vehicle is claimed only after successful payment (verifyPayment / webhook).
 
         return ok(res, reservation, "Reservation created successfully", 201);
@@ -377,7 +376,7 @@ export const listReservations = async (req, res, next) => {
 
         if (status) filter.status = status;
         if (paymentCheck) filter.paymentCheck = paymentCheck;
-        if (paymentStatus) filter.paymentStatus = paymentStatus;   // ✅ FIX 1
+        if (paymentStatus) filter.paymentStatus = paymentStatus;   
         if (customer) filter.customer = customer;
         if (vehicle) filter.vehicle = vehicle;
 
@@ -386,7 +385,7 @@ export const listReservations = async (req, res, next) => {
             if (fromDate) filter.reservationDate.$gte = new Date(fromDate);
             if (toDate) {
                 const end = new Date(toDate);
-                end.setUTCHours(23, 59, 59, 999);                       // ✅ FIX 5
+                end.setUTCHours(23, 59, 59, 999);                    
                 filter.reservationDate.$lte = end;
             }
         }
@@ -394,7 +393,7 @@ export const listReservations = async (req, res, next) => {
         if (expiringSoon === "true") {
             const in24h = new Date(Date.now() + 24 * 60 * 60 * 1000);
             filter.expiresAt = { $lte: in24h, $gte: new Date() };
-            if (!filter.status) filter.status = "Active";              // ✅ FIX 2
+            if (!filter.status) filter.status = "Active";              
         }
 
         if (search) {

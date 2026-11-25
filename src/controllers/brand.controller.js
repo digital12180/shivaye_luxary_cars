@@ -4,11 +4,22 @@ import Vehicle from "../models/Vehicle.js";
 import { ok, fail } from "../utils/response.js";
 import { uploadToCloudinary, deleteFromCloudinary } from "../utils/cloudinary.js";
 
+const escapeRegex = (str) => str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+const ALLOWED_SORT_FIELDS = ["displayOrder", "name", "tier", "isFeatured", "isActive", "createdAt", "updatedAt"];
+
 export const listBrands = async (req, res, next) => {
     try {
-        const page = Number(req.query.page) || 1;
-        const limit = Number(req.query.limit) || 50;
-        const { search, tier, featured, sortBy = "displayOrder", isActive } = req.query;
+        const page = Math.max(1, Number(req.query.page) || 1);
+        const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 50));
+        const { search, tier, featured, isActive } = req.query;
+
+        // ✅ Whitelist sortBy (supports "-field" for desc)
+        let sortBy = req.query.sortBy || "displayOrder";
+        const sortField = sortBy.startsWith("-") ? sortBy.slice(1) : sortBy;
+        if (!ALLOWED_SORT_FIELDS.includes(sortField)) {
+            sortBy = "displayOrder";
+        }
 
         const filter = {};
 
@@ -25,21 +36,36 @@ export const listBrands = async (req, res, next) => {
         }
 
         if (search) {
+            // ✅ Escape input; pass as $regex so it's treated as data
+            const safe = escapeRegex(search);
             filter.$or = [
-                { name: new RegExp(search, "i") },
-                { description: new RegExp(search, "i") },
+                { name: { $regex: safe, $options: "i" } },
+                { description: { $regex: safe, $options: "i" } },
             ];
         }
 
-        const [data, total] = await Promise.all([
-            Brand.find(filter)
-                .sort(sortBy)
-                .skip((page - 1) * limit)
-                .limit(limit),
+        // ✅ Convert "-field" → { field: -1 } for aggregate $sort
+        const sortStage = sortBy.startsWith("-")
+            ? { [sortBy.slice(1)]: -1 }
+            : { [sortBy]: 1 };
 
-            // Count ab exactly same filter par hoga
-            Brand.countDocuments(filter),
+        // ✅ Single aggregation: one scan for data + total
+        const [facet] = await Brand.aggregate([
+            {
+                $facet: {
+                    data: [
+                        { $match: filter },
+                        { $sort: sortStage },
+                        { $skip: (page - 1) * limit },
+                        { $limit: limit },
+                    ],
+                    total: [{ $match: filter }, { $count: "count" }],
+                },
+            },
         ]);
+
+        const data = facet?.data || [];
+        const total = facet?.total?.[0]?.count || 0;
 
         return ok(res, {
             data,
@@ -83,31 +109,63 @@ export const getBrand = async (req, res, next) => {
 /* ============================================================
    ADMIN — GET /api/v1/brands/admin/all
    ============================================================ */
+
+const ALLOWED_SORT_FIELD = ["name", "tier", "isActive", "createdAt", "updatedAt"];
+
+
 export const adminListBrands = async (req, res, next) => {
     try {
-        const page = Number(req.query.page) || 1;
-        const limit = Number(req.query.limit) || 20;
-        const { search, tier, isActive, sortBy = "-createdAt" } = req.query;
+        const page = Math.max(1, Number(req.query.page) || 1);
+        const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 20));
+        const { search, tier, isActive } = req.query;
+
+        // ✅ Whitelist sortBy (supports "-field" for desc)
+        let sortBy = req.query.sortBy || "-createdAt";
+        const sortField = sortBy.startsWith("-") ? sortBy.slice(1) : sortBy;
+        if (!ALLOWED_SORT_FIELD.includes(sortField)) {
+            sortBy = "-createdAt";
+        }
 
         const filter = {};
         if (tier) filter.tier = tier;
         if (isActive !== undefined) filter.isActive = isActive === "true";
 
         if (search) {
+            // ✅ Escape input; pass as $regex so it's treated as data
+            const safe = escapeRegex(search);
             filter.$or = [
-                { name: new RegExp(search, "i") },
-                { description: new RegExp(search, "i") },
+                { name: { $regex: safe, $options: "i" } },
+                { description: { $regex: safe, $options: "i" } },
             ];
         }
 
-        const [data, total] = await Promise.all([
-            Brand.find(filter)
-                .populate("createdBy", "name")
-                .populate("updatedBy", "name")
-                .sort(sortBy)
-                .skip((page - 1) * limit)
-                .limit(limit),
-            Brand.countDocuments(filter),
+        // ✅ Convert "-field" → { field: -1 } for aggregate $sort
+        const sortStage = sortBy.startsWith("-")
+            ? { [sortBy.slice(1)]: -1 }
+            : { [sortBy]: 1 };
+
+        // ✅ Single aggregation: one scan for data + total
+        const [facet] = await Brand.aggregate([
+            {
+                $facet: {
+                    data: [
+                        { $match: filter },
+                        { $sort: sortStage },
+                        { $skip: (page - 1) * limit },
+                        { $limit: limit },
+                    ],
+                    total: [{ $match: filter }, { $count: "count" }],
+                },
+            },
+        ]);
+
+        const total = facet?.total?.[0]?.count || 0;
+        const rawData = facet?.data || [];
+
+        // ✅ Populate after facet (aggregate doesn't auto-populate)
+        const data = await Brand.populate(rawData, [
+            { path: "createdBy", select: "name" },
+            { path: "updatedBy", select: "name" },
         ]);
 
         return ok(res, {

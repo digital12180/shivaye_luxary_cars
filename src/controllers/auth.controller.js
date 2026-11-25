@@ -8,6 +8,8 @@ import {
     verifyRefreshToken,
 } from "../utils/jwt.js";
 import { sendForgotPasswordEmail } from "../services/email.service.js";
+import { wa } from "../utils/whatsapp.js"
+
 
 const cookieOpts = {
     httpOnly: true,
@@ -72,7 +74,8 @@ export async function sendCustomerLoginOTP(req, res) {
             { _id: customer._id },
             { $set: { otpLastSentAt: new Date(), otp: result.otp } }
         );
-
+        const mobile = customer.phone.startsWith('+') ? customer.phone : `+91${customer.phone}`;
+        await wa.sendOTP(mobile);
         return res.json({
             success: true,
             message: "OTP sent on WhatsApp",
@@ -273,7 +276,27 @@ export async function verifyCustomerLoginOTP(req, res) {
             sameSite: "strict",
             maxAge: 30 * 24 * 60 * 60 * 1000,
         });
+        const mobile = customer.phone.startsWith('+') ? customer.phone : `+91${customer.phone}`;
 
+        const result = await wa.verifyOTP(mobile, code);
+        // if (result.status === 'approved') {
+        //     return res.json({
+        //         success: true,
+        //         message: "Login successful",
+        //         accessToken,
+        //         customer: {
+        //             id: customer._id,
+        //             customerNumber: customer.customerNumber,
+        //             name: customer.name,
+        //             phone: customer.phone,
+        //             email: customer.email,
+        //             isVerified: customer.isVerified,
+        //         },
+        //     });
+        // } else {
+        //     res.status(400).send({ success: false, message: 'Invalid OTP' });
+        // }
+        
         return res.json({
             success: true,
             message: "Login successful",

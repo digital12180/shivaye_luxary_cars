@@ -5,6 +5,8 @@ import Lead from "../models/Lead.js";
 import LeadActivity from "../models/leadActivity.js";
 import { ok, fail } from "../utils/response.js";
 import { sendNotification } from "../services/notification.service.js";
+import { wa } from "../utils/whatsapp.js"
+
 
 export const publicCreateAppointment = async (req, res, next) => {
     try {
@@ -95,12 +97,29 @@ export const publicCreateAppointment = async (req, res, next) => {
             lead.updatedBy = null;
             await lead.save();
         }
+        const mobile = lead.phone.startsWith('+') ? lead.phone : `+91${lead.phone}`;
 
+        const customerName = lead.name || name;
+
+        const bookingId = appointment._id.toString();
+
+        const carName = vehicle ? `${vehicle.brand} ${vehicle.model}` : "Not Selected";
+
+        const formattedDate = when.toLocaleDateString('en-IN', {
+            day: '2-digit', month: 'short', year: 'numeric'
+        });
+
+        const formattedTime = when.toLocaleTimeString('en-IN', {
+            hour: '2-digit', minute: '2-digit', hour12: true
+        });
+        await wa.sendBookingConfirmationMessage(mobile, {
+            name: lead.name, bookingId, car: carName, date: formattedDate, time: formattedTime
+        });
         /* 7. Notify the lead (customer) */
         await sendNotification({
             recipientType: "lead",
             leadId: lead._id,
-            to: lead.phone,
+            to: mobile,
             channel: "whatsapp",
             type: "appointment_scheduled",
             title:
@@ -120,8 +139,8 @@ export const publicCreateAppointment = async (req, res, next) => {
 
 export const listAppointments = async (req, res, next) => {
     try {
-        const page = Number(req.query.page) || 1;
-        const limit = Number(req.query.limit) || 20;
+        const page = Math.max(1, Number(req.query.page) || 1);
+        const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 20));
         const {
             status, type, assignedTo, lead,
             fromDate, toDate, today, upcoming,
@@ -164,25 +183,30 @@ export const listAppointments = async (req, res, next) => {
 
         const STATUSES = ["Requested", "Confirmed", "Completed", "Rescheduled", "Cancelled"];
 
-        const [data, total, statusAgg] = await Promise.all([
-            Appointment.find(filter)
-                .populate({
-                    path: "lead",
-                    select:
-                        "leadNumber status source priority customer city location vehicle",
-                    populate: { path: "customer", select: "name phone email city state" },
-                })
-                .populate("vehicle", "brand model year price images slug")
-                .populate("assignedTo", "name email role")
-                .sort("scheduledAt")
-                .skip((page - 1) * limit)
-                .limit(limit),
-            Appointment.countDocuments(filter),
+        // ✅ Single aggregation replaces countDocuments + separate status aggregate
+        const [dataResult] = await Promise.all([
             Appointment.aggregate([
-                { $match: countsFilter },
-                { $group: { _id: "$status", count: { $sum: 1 } } },
+                {
+                    $facet: {
+                        data: [
+                            { $match: filter },
+                            { $sort: { scheduledAt: 1 } },
+                            { $skip: (page - 1) * limit },
+                            { $limit: limit },
+                        ],
+                        total: [{ $match: filter }, { $count: "count" }],
+                        statusAgg: [
+                            { $match: countsFilter },
+                            { $group: { _id: "$status", count: { $sum: 1 } } },
+                        ],
+                    },
+                },
             ]),
         ]);
+
+        const facet = dataResult[0] || {};
+        const total = facet.total?.[0]?.count || 0;
+        const statusAgg = facet.statusAgg || [];
 
         // ✅ Zero-fill counts
         const counts = STATUSES.reduce((acc, s) => {
@@ -193,6 +217,18 @@ export const listAppointments = async (req, res, next) => {
         statusAgg.forEach(({ _id, count }) => {
             if (_id) counts[_id] = count;
         });
+
+        // ✅ Populate the faceted docs (aggregate does not auto-populate)
+        const data = await Appointment.populate(facet.data || [], [
+            {
+                path: "lead",
+                select:
+                    "leadNumber status source priority customer city location vehicle",
+                populate: { path: "customer", select: "name phone email city state" },
+            },
+            { path: "vehicle", select: "brand model year price images slug" },
+            { path: "assignedTo", select: "name email role" },
+        ]);
 
         return ok(res, {
             data,

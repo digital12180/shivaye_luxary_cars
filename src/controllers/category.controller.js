@@ -4,46 +4,60 @@ import Vehicle from "../models/Vehicle.js";
 import { ok, fail } from "../utils/response.js";
 import { uploadToCloudinary, deleteFromCloudinary } from "../utils/cloudinary.js";
 
-/* ============================================================
-   PUBLIC — GET /api/v1/categories
-   ============================================================ */
+const escapeRegex = (str) => str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+const ALLOWED_SORT_FIELDS = ["displayOrder", "name", "type", "isFeatured", "isActive", "createdAt", "updatedAt"];
+
 export const listCategories = async (req, res, next) => {
     try {
-        const page = Number(req.query.page) || 1;
-        const limit = Number(req.query.limit) || 50;
-        const { search, type, featured, sortBy = "displayOrder", isActive } = req.query;
+        const page = Math.max(1, Number(req.query.page) || 1);
+        const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 50));
+        const { search, type, featured, isActive } = req.query;
+
+        let sortBy = req.query.sortBy || "displayOrder";
+        const sortField = sortBy.startsWith("-") ? sortBy.slice(1) : sortBy;
+        if (!ALLOWED_SORT_FIELDS.includes(sortField)) {
+            sortBy = "displayOrder";
+        }
 
         const filter = {};
 
         if (type) filter.type = type;
         if (featured === "true") filter.isFeatured = true;
 
-        // Handle isActive as boolean — only apply filter if explicitly passed
         if (isActive !== undefined && isActive !== "") {
             filter.isActive = isActive === "true" || isActive === true;
         }
 
         if (search) {
+            const safe = escapeRegex(search);
             filter.$or = [
-                { name: new RegExp(search, "i") },
-                { description: new RegExp(search, "i") },
+                { name: { $regex: safe, $options: "i" } },
+                { description: { $regex: safe, $options: "i" } },
             ];
         }
-
-        // 🔥 FIX: Agar model mein soft delete (deletedAt) hai, toh filter mein add karein
-        // taaki count aur find dono same records par kaam karein.
-        // (Agar model mein deletedAt nahi hai, toh is line ko hata dein)
         filter.deletedAt = null;
 
-        const [data, total] = await Promise.all([
-            Category.find(filter)
-                .sort(sortBy)
-                .skip((page - 1) * limit)
-                .limit(limit),
+        const sortStage = sortBy.startsWith("-")
+            ? { [sortBy.slice(1)]: -1 }
+            : { [sortBy]: 1 };
 
-            // Count ab exact same filter par hoga jo data fetch kar raha hai
-            Category.countDocuments(filter),
+        const [facet] = await Category.aggregate([
+            {
+                $facet: {
+                    data: [
+                        { $match: filter },
+                        { $sort: sortStage },
+                        { $skip: (page - 1) * limit },
+                        { $limit: limit },
+                    ],
+                    total: [{ $match: filter }, { $count: "count" }],
+                },
+            },
         ]);
+
+        const data = facet?.data || [];
+        const total = facet?.total?.[0]?.count || 0;
 
         return ok(res, {
             data,
@@ -250,76 +264,76 @@ export const deleteCategory = async (req, res, next) => {
 
 // Only important, business-relevant fields
 const CSV_COLUMNS = [
-  { key: "name",             label: "Name" },
-  { key: "slug",             label: "Slug" },
-  { key: "description",      label: "Description" },
-  { key: "isActive",         label: "Active" },
-  { key: "isFeatured",       label: "Featured" },
-  { key: "metaTitle",        label: "Meta Title" },
-  { key: "metaDescription",  label: "Meta Description" },
-  { key: "keywords",         label: "Keywords" },
-  { key: "createdAt",        label: "Created At" },
+    { key: "name", label: "Name" },
+    { key: "slug", label: "Slug" },
+    { key: "description", label: "Description" },
+    { key: "isActive", label: "Active" },
+    { key: "isFeatured", label: "Featured" },
+    { key: "metaTitle", label: "Meta Title" },
+    { key: "metaDescription", label: "Meta Description" },
+    { key: "keywords", label: "Keywords" },
+    { key: "createdAt", label: "Created At" },
 ];
 
 // CSV escaping
 const esc = (val) => {
-  if (val === null || val === undefined) return "";
-  let s = String(val);
-  if (s.includes('"') || s.includes(",") || s.includes("\n") || s.includes("\r")) {
-    s = '"' + s.replace(/"/g, '""') + '"';
-  }
-  return s;
+    if (val === null || val === undefined) return "";
+    let s = String(val);
+    if (s.includes('"') || s.includes(",") || s.includes("\n") || s.includes("\r")) {
+        s = '"' + s.replace(/"/g, '""') + '"';
+    }
+    return s;
 };
 
 const fmtDate = (d) => (d ? new Date(d).toISOString() : "");
 
 export const exportCategoriesCSV = async (req, res, next) => {
-  try {
-    const { search, featured, isActive, sortBy = "displayOrder" } = req.query;
+    try {
+        const { search, featured, isActive, sortBy = "displayOrder" } = req.query;
 
-    const filter = { deletedAt: null };
+        const filter = { deletedAt: null };
 
-    if (featured === "true") filter.isFeatured = true;
+        if (featured === "true") filter.isFeatured = true;
 
-    if (isActive !== undefined && isActive !== "") {
-      filter.isActive = isActive === "true" || isActive === true;
+        if (isActive !== undefined && isActive !== "") {
+            filter.isActive = isActive === "true" || isActive === true;
+        }
+
+        if (search) {
+            filter.$or = [
+                { name: { $regex: search, $options: "i" } },
+                { description: { $regex: search, $options: "i" } },
+            ];
+        }
+
+        const categories = await Category.find(filter)
+            .sort(sortBy)
+            .lean();
+
+        const rows = categories.map((c) => ({
+            name: c.name,
+            slug: c.slug || "",
+            description: c.description || "",
+            isActive: c.isActive ? "Yes" : "No",
+            isFeatured: c.isFeatured ? "Yes" : "No",
+            metaTitle: c.seo?.metaTitle || "",
+            metaDescription: c.seo?.metaDescription || "",
+            keywords: Array.isArray(c.seo?.keywords) ? c.seo.keywords.join(" | ") : "",
+            createdAt: fmtDate(c.createdAt),
+        }));
+
+        const header = CSV_COLUMNS.map((c) => esc(c.label)).join(",");
+        const body = rows.map((r) => CSV_COLUMNS.map((c) => esc(r[c.key])).join(",")).join("\r\n");
+
+        const csv = "\uFEFF" + header + "\r\n" + body; // BOM for Excel UTF-8
+
+        const filename = `categories_export_${new Date().toISOString().slice(0, 10)}.csv`;
+
+        res.setHeader("Content-Type", "text/csv; charset=utf-8");
+        res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
+        res.setHeader("Cache-Control", "no-store");
+        return res.status(200).send(csv);
+    } catch (err) {
+        next(err);
     }
-
-    if (search) {
-      filter.$or = [
-        { name:        { $regex: search, $options: "i" } },
-        { description: { $regex: search, $options: "i" } },
-      ];
-    }
-
-    const categories = await Category.find(filter)
-      .sort(sortBy)
-      .lean();
-
-    const rows = categories.map((c) => ({
-      name:            c.name,
-      slug:            c.slug || "",
-      description:     c.description || "",
-      isActive:        c.isActive   ? "Yes" : "No",
-      isFeatured:      c.isFeatured ? "Yes" : "No",
-      metaTitle:       c.seo?.metaTitle || "",
-      metaDescription: c.seo?.metaDescription || "",
-      keywords:        Array.isArray(c.seo?.keywords) ? c.seo.keywords.join(" | ") : "",
-      createdAt:       fmtDate(c.createdAt),
-    }));
-
-    const header = CSV_COLUMNS.map((c) => esc(c.label)).join(",");
-    const body   = rows.map((r) => CSV_COLUMNS.map((c) => esc(r[c.key])).join(",")).join("\r\n");
-
-    const csv = "\uFEFF" + header + "\r\n" + body; // BOM for Excel UTF-8
-
-    const filename = `categories_export_${new Date().toISOString().slice(0, 10)}.csv`;
-
-    res.setHeader("Content-Type", "text/csv; charset=utf-8");
-    res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
-    res.setHeader("Cache-Control", "no-store");
-    return res.status(200).send(csv);
-  } catch (err) {
-    next(err);
-  }
 };

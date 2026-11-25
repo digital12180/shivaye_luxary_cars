@@ -3,66 +3,24 @@ import Lead from "../models/Lead.js";
 import { ok, fail } from "../utils/response.js";
 import { uploadToCloudinary, deleteFromCloudinary } from "../utils/cloudinary.js";
 
-// export const getActiveCampaigns = async (req, res, next) => {
-//     try {
-//         const now = new Date();
-
-//         // 1️⃣ Saare valid campaigns fetch karo (current + upcoming)
-//         const campaigns = await Campaign.find({
-//             isActive: true,
-//             deletedAt: null,
-//             $or: [
-//                 // Currently running
-//                 {
-//                     startDate: { $lte: now },
-//                     $or: [
-//                         { endDate: { $gte: now } },
-//                         { endDate: null },
-//                         { endDate: { $exists: false } },
-//                     ],
-//                 },
-//                 // Upcoming (aane wala)
-//                 { startDate: { $gt: now } },
-//             ],
-//         })
-//             .sort("-startDate")   // latest pehle
-//             .select("-metrics -spend -budget -createdBy -updatedBy");
-
-//         // 2️⃣ Rotation — har 10 min mein index badhe
-//         let selected = null;
-//         if (campaigns.length > 0) {
-//             const SLOT_MS = 10 * 60 * 1000;             // 10 minutes
-//             const slot = Math.floor(Date.now() / SLOT_MS);
-//             const index = slot % campaigns.length;      // rotate 0 → 1 → 2 → 0...
-//             selected = campaigns[index];
-//         }
-
-//         // 3️⃣ ALWAYS array return karo (single ho tab bhi)
-//         return ok(res, selected ? [selected] : []);
-//     } catch (err) {
-//         next(err);
-//     }
-// };
-
-
 export const getActiveCampaigns = async (req, res, next) => {
     try {
         const now = new Date();
 
-        // 🔥 FIX: Sirf currently running campaigns fetch karein
         const campaigns = await Campaign.find({
             isActive: true,
-            status: "Active", // Ensure status bhi active ho
+            status: "Active",
             deletedAt: null,
-            startDate: { $lte: now }, // Start date aaj se pehle ki ho
+            startDate: { $lte: now },
             $or: [
-                { endDate: { $gte: now } }, // End date aaj ke baad ki ho
+                { endDate: { $gte: now } },
                 { endDate: null },
                 { endDate: { $exists: false } },
             ],
         })
             .sort("-startDate")
-            .select("-metrics -spend -budget -createdBy -updatedBy");
+            .select("-metrics -spend -budget -createdBy -updatedBy")
+            .lean();
 
         // Rotation logic (same as before)
         let selected = null;
@@ -85,10 +43,12 @@ export const getPublicCampaign = async (req, res, next) => {
             slug: req.params.slug,
             isActive: true,
             status: "Active",
-        }).populate(
-            "selectedVehicles",
-            "brand model year price images slug status location kilometers"
-        );
+        })
+            .populate(
+                "selectedVehicles",
+                "brand model year price images slug status location kilometers"
+            )
+            .lean(); // ✅ read-only → skip Mongoose hydration (parent + populated docs)
 
         if (!campaign) return fail(res, "Campaign not found or inactive", 404);
         return ok(res, campaign);
@@ -99,82 +59,12 @@ export const getPublicCampaign = async (req, res, next) => {
 
 /* ================= CRM ================= */
 
-// export const listCampaigns = async (req, res, next) => {
-//     try {
-//         const page = Number(req.query.page) || 1;
-//         const limit = Number(req.query.limit) || 20;
-//         const { status, search } = req.query;
-
-//         const filter = {};
-
-//         // 🔥 Soft delete filter
-//         filter.deletedAt = null;
-
-//         // Status Filter
-//         if (status && status !== "All statuses") {
-//             filter.status = status;
-//         }
-
-//         // Search Filter
-//         if (search) {
-//             filter.$or = [
-//                 { name: new RegExp(search, "i") },
-//                 { title: new RegExp(search, "i") },
-//             ];
-//         }
-
-//         // ✅ Counts filter — status hata do
-//         const countsFilter = { ...filter };
-//         delete countsFilter.status;
-
-//         const STATUSES = ["Draft", "Active", "Paused", "Ended"];
-
-//         const [data, total, statusAgg] = await Promise.all([
-//             Campaign.find(filter)
-//                 .populate("createdBy", "name")
-//                 .populate("updatedBy", "name")
-//                 .sort({ startDate: 1 })
-//                 .skip((page - 1) * limit)
-//                 .limit(limit),
-
-//             Campaign.countDocuments(filter),
-
-//             Campaign.aggregate([
-//                 { $match: countsFilter },
-//                 { $group: { _id: "$status", count: { $sum: 1 } } },
-//             ]),
-//         ]);
-
-//         // ✅ Zero-fill counts
-//         const counts = STATUSES.reduce((acc, s) => {
-//             acc[s] = 0;
-//             return acc;
-//         }, {});
-
-//         statusAgg.forEach(({ _id, count }) => {
-//             if (_id) counts[_id] = count;
-//         });
-
-//         return ok(res, {
-//             data,
-//             pagination: {
-//                 total,
-//                 page,
-//                 limit,
-//                 pages: Math.ceil(total / limit),
-//             },
-//             counts,
-//         });
-//     } catch (err) {
-//         next(err);
-//     }
-// };
-
+const escapeRegex = (str) => str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 export const listCampaigns = async (req, res, next) => {
     try {
-        const page = Number(req.query.page) || 1;
-        const limit = Number(req.query.limit) || 20;
+        const page = Math.max(1, Number(req.query.page) || 1);
+        const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 20));
         const { status, search } = req.query;
         const now = new Date();
 
@@ -188,33 +78,51 @@ export const listCampaigns = async (req, res, next) => {
         }
 
         if (search) {
+
+            const safe = escapeRegex(search);
             filter.$or = [
-                { name: new RegExp(search, "i") },
-                { title: new RegExp(search, "i") },
+                { name: { $regex: safe, $options: "i" } },
+                { title: { $regex: safe, $options: "i" } },
             ];
         }
-
-        // ✅ Counts filter — status hata do
         const countsFilter = { ...filter };
         delete countsFilter.status;
 
         const STATUSES = ["Draft", "Active", "Paused", "Ended"];
 
-        const [data, statusAgg] = await Promise.all([
+        const [data, countsFacet] = await Promise.all([
             Campaign.find(filter)
                 .populate("createdBy", "name")
                 .populate("updatedBy", "name")
                 .sort({ startDate: 1 })
-                // Pagination hum baad mein manually lagayenge kyunki expired items filter out honge
                 .lean(),
 
             Campaign.aggregate([
-                { $match: countsFilter },
-                { $group: { _id: "$status", count: { $sum: 1 } } },
+                {
+                    $facet: {
+                        statusAgg: [
+                            { $match: countsFilter },
+                            { $group: { _id: "$status", count: { $sum: 1 } } },
+                        ],
+                        expiredActiveCount: [
+                            {
+                                $match: {
+                                    status: "Active",
+                                    endDate: { $lt: now },
+                                    deletedAt: null,
+                                },
+                            },
+                            { $count: "count" },
+                        ],
+                    },
+                },
             ]),
         ]);
 
-        // ✅ Counts calculate karein (Expired ko Ended mein shift karein)
+        const facet = countsFacet[0] || {};
+        const statusAgg = facet.statusAgg || [];
+        const expiredActiveCount = facet.expiredActiveCount?.[0]?.count || 0;
+
         const counts = STATUSES.reduce((acc, s) => {
             acc[s] = 0;
             return acc;
@@ -224,23 +132,14 @@ export const listCampaigns = async (req, res, next) => {
             if (_id) counts[_id] = count;
         });
 
-        // Expired active campaigns ka count adjust karein
-        const expiredActiveCount = await Campaign.countDocuments({
-            status: "Active",
-            endDate: { $lt: now },
-            deletedAt: null
-        });
-
         if (expiredActiveCount > 0) {
             counts["Active"] = Math.max(0, counts["Active"] - expiredActiveCount);
             counts["Ended"] = (counts["Ended"] || 0) + expiredActiveCount;
         }
 
-        // 🔥 FIX: Data ko filter aur format karein (Real-time status update)
         let formattedData = data.map((campaign) => {
             let currentStatus = campaign.status;
 
-            // Agar Active hai par endDate nikal gayi, toh Ended mark karein
             if (currentStatus === "Active" && campaign.endDate && new Date(campaign.endDate) < now) {
                 currentStatus = "Ended";
             }
@@ -248,12 +147,10 @@ export const listCampaigns = async (req, res, next) => {
             return { ...campaign, status: currentStatus };
         });
 
-        // Agar user ne specific status tab select kiya hai, toh uske hisaab se filter karein
         if (status && status !== "All statuses") {
             formattedData = formattedData.filter(c => c.status === status);
         }
 
-        // Ab manual Pagination apply karein
         const total = formattedData.length;
         const paginatedData = formattedData.slice((page - 1) * limit, page * limit);
 
@@ -493,31 +390,52 @@ export const getCampaignStats = async (req, res, next) => {
 // GET /api/v1/campaigns/:id/performance
 export const getCampaignPerformance = async (req, res, next) => {
     try {
-        const campaign = await Campaign.findById(req.params.id);
+        const campaign = await Campaign.findById(req.params.id).lean();
         if (!campaign) return fail(res, "Campaign not found", 404);
 
         const leadFilter = { campaign: campaign._id };
-        const [totalLeads, qualifiedLeads, wonLeads, lostLeads, revenueAgg] =
-            await Promise.all([
-                Lead.countDocuments(leadFilter),
-                Lead.countDocuments({
-                    ...leadFilter,
-                    status: {
-                        $in: [
-                            "qualified", "car_shared", "visit_scheduled",
-                            "test_drive", "negotiation", "reserved", "booked", "won",
-                        ],
-                    },
-                }),
-                Lead.countDocuments({ ...leadFilter, status: "won" }),
-                Lead.countDocuments({ ...leadFilter, status: "lost" }),
-                Lead.aggregate([
-                    { $match: { ...leadFilter, status: "won" } },
-                    { $group: { _id: null, revenue: { $sum: "$dealValue" } } },
-                ]),
-            ]);
 
-        const revenue = revenueAgg[0]?.revenue || 0;
+        const [leadFacet] = await Lead.aggregate([
+            { $match: leadFilter },
+            {
+                $facet: {
+                    totalLeads: [{ $count: "count" }],
+                    qualifiedLeads: [
+                        {
+                            $match: {
+                                status: {
+                                    $in: [
+                                        "qualified", "car_shared", "visit_scheduled",
+                                        "test_drive", "negotiation", "reserved", "booked", "won",
+                                    ],
+                                },
+                            },
+                        },
+                        { $count: "count" },
+                    ],
+                    wonLeads: [
+                        { $match: { status: "won" } },
+                        { $count: "count" },
+                    ],
+                    lostLeads: [
+                        { $match: { status: "lost" } },
+                        { $count: "count" },
+                    ],
+                    revenue: [
+                        { $match: { status: "won" } },
+                        { $group: { _id: null, revenue: { $sum: "$dealValue" } } },
+                    ],
+                },
+            },
+        ]);
+
+        const facet = leadFacet || {};
+        const totalLeads = facet.totalLeads?.[0]?.count || 0;
+        const qualifiedLeads = facet.qualifiedLeads?.[0]?.count || 0;
+        const wonLeads = facet.wonLeads?.[0]?.count || 0;
+        const lostLeads = facet.lostLeads?.[0]?.count || 0;
+        const revenue = facet.revenue?.[0]?.revenue || 0;
+
         const conversionRate = totalLeads
             ? Number(((wonLeads / totalLeads) * 100).toFixed(2))
             : 0;

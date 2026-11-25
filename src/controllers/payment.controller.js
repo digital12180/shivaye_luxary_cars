@@ -9,6 +9,7 @@ import Lead from "../models/Lead.js";
 import LeadActivity from "../models/leadActivity.js";
 import { ok, fail } from "../utils/response.js";
 import { notifyPaymentSuccess } from "../services/notification.service.js"
+import { wa } from "../utils/whatsapp.js"
 import { configDotenv } from "dotenv";
 configDotenv();
 /* ============================================================
@@ -425,6 +426,7 @@ export const verifyPayment = async (req, res, next) => {
 
     const vehicle = await Vehicle.findById(reservation.vehicle).session(session);
     if (!vehicle) throw new Error("Vehicle not found");
+    const carName = `${vehicle.brand} ${vehicle.model}`;
 
     if (vehicle.status === "Available") {
       const claimed = await Vehicle.findOneAndUpdate(
@@ -444,6 +446,22 @@ export const verifyPayment = async (req, res, next) => {
     } else {
       throw new Error(`Vehicle is currently ${vehicle.status} and cannot be reserved.`);
     }
+    const customer = await Customer.findById(reservation.customer).session(session);
+    if (!customer) throw new Error("Customer not found");
+
+    const mobile = customer.phone.startsWith('+') ? customer.phone : `+91${customer.phone}`;
+    const name = customer.name;
+
+    const resId = reservation._id.toString(); // Reservation ID
+
+    // Date aur Time format karne ke liye (Reservation document me `createdAt` ya `reservedAt` hoga)
+    // Filhaal maine current date/time liya hai, aap apne hisaab se badal lein
+    const date = new Date().toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
+    const time = new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
+
+    // Reservation expiry / valid date ke liye (Agar aapke model me expiry field hai to wo use karein)
+    const validDate = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' }); // 7 din baad
+    const validTime = "11:59 PM";
 
     /* STEP 3: Update Payment */
     payment.gatewayPaymentId = razorpay_payment_id;
@@ -494,8 +512,11 @@ export const verifyPayment = async (req, res, next) => {
     await session.commitTransaction();
     transactionCommitted = true;
 
-    notifyPaymentSuccess(payment, reservation).catch(console.error);
+    await notifyPaymentSuccess(payment, reservation).catch(console.error);
 
+    await wa.sendReservationConfirmMessage(mobile, {
+      name, resId, car: carName, date, time, validDate, validTime
+    });
     return ok(res, {
       paymentId: payment.paymentId,
       reservationId: reservation._id,

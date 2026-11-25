@@ -21,16 +21,6 @@ const parseRange = (req) => {
     return range;
 };
 
-const startOfDay = () => {
-    const d = new Date();
-    d.setHours(0, 0, 0, 0);
-    return d;
-};
-const endOfDay = () => {
-    const d = new Date();
-    d.setHours(23, 59, 59, 999);
-    return d;
-};
 const getStartOfDay = () => {
     const d = new Date();
     d.setHours(0, 0, 0, 0);
@@ -43,386 +33,280 @@ const getEndOfDay = () => {
 };
 
 export const getDashboardData = async (req, res, next) => {
-  try {
-    const now = new Date();
-    const todayStart = getStartOfDay();
-    const todayEnd = getEndOfDay();
+    try {
+        const now = new Date();
+        const todayStart = getStartOfDay();
+        const todayEnd = getEndOfDay();
 
-    // Calculate 5-day periods for the current month (for the chart)
-    const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
-    const endOfMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0, 23, 59, 59, 999);
+        // Calculate 5-day periods for the current month (for the chart)
+        const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
+        const endOfMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0, 23, 59, 59, 999);
 
-    // 1. KPI Cards Data
-    const [
-      liveInventoryCount,
-      availableCars,
-      reservedCars,
-      soldCars,
-      openOpportunities,
-      newEnquiriesToday,
-      overdueFollowUps,
-      totalReservations,
-      pendingPayments,
-      salesRevenueAgg,
-      completedSalesCount,
-      totalLeadsCount,
-      monthlyCompletedSalesCount,
-      monthlyLeadsCount,
-    ] = await Promise.all([
-      // Live Inventory
-      Vehicle.countDocuments({ status: { $in: ["Available", "Reserved", "Booked"] } }),
-      Vehicle.countDocuments({ status: "Available" }),
-      Vehicle.countDocuments({ status: "Reserved" }),
-      Vehicle.countDocuments({ status: "Sold" }),
-
-      // Open Opportunities (Leads)
-      Lead.countDocuments({ status: { $nin: ["Won", "Lost"] } }),
-      Lead.countDocuments({ createdAt: { $gte: todayStart, $lte: todayEnd } }),
-      Lead.countDocuments({ status: { $nin: ["Won", "Lost"] }, nextFollowUpAt: { $lt: now } }),
-
-      // Reservations & Payments
-      Reservation.countDocuments({ status: "Confirmed" }),
-      Reservation.countDocuments({ paymentStatus: "Pending" }),
-
-      // Sales Revenue
-      Sale.aggregate([
-        { $match: { status: "Completed" } },
-        { $group: { _id: null, total: { $sum: "$pricing.finalSalePrice" } } },
-      ]),
-      Sale.countDocuments({ status: "Completed" }),
-      Lead.countDocuments({}),
-
-      // Same-window conversion inputs (current month)
-      Sale.countDocuments({
-        status: "Completed",
-        saleDate: { $gte: startOfMonth, $lte: endOfMonth },
-      }),
-      Lead.countDocuments({
-        createdAt: { $gte: startOfMonth, $lte: endOfMonth },
-      }),
-    ]);
-
-    const salesRevenue = salesRevenueAgg[0]?.total || 0;
-
-    // Conversion rate scoped to the current month so numerator & denominator
-    // describe the same population.
-    const conversionRate = monthlyLeadsCount
-      ? Number(((monthlyCompletedSalesCount / monthlyLeadsCount) * 100).toFixed(1))
-      : 0;
-
-    // 2. Lead & sale momentum (Chart Data - Grouped by 5-day periods)
-    const momentumData = await Lead.aggregate([
-      { $match: { createdAt: { $gte: startOfMonth, $lte: endOfMonth } } },
-      {
-        $group: {
-          _id: {
-            $subtract: [
-              { $dayOfMonth: "$createdAt" },
-              { $mod: [{ $subtract: [{ $dayOfMonth: "$createdAt" }, 1] }, 5] },
-            ],
-          },
-          qualifiedLeads: {
-            $sum: {
-              $cond: [
+        // 1. KPI Cards Data + Momentum + Sources + Lists — all in parallel
+        const [
+            vehicleStats,
+            leadStats,
+            reservationStats,
+            saleStats,
+            momentumData,
+            soldMomentum,
+            enquirySources,
+            latestOpportunities,
+            showroomActivity,
+        ] = await Promise.all([
+            // Live Inventory — single aggregation instead of 4 countDocuments
+            Vehicle.aggregate([
                 {
-                  $in: [
-                    "$status",
-                    [
-                      "Qualified",
-                      "Test Drive",
-                      "Visit Scheduled",
-                      "Negotiation",
-                      "Reserved",
-                      "Booked",
-                      "Won",
-                    ],
-                  ],
+                    $facet: {
+                        liveInventory: [
+                            { $match: { status: { $in: ["Available", "Reserved", "Booked"] } } },
+                            { $count: "count" },
+                        ],
+                        available: [{ $match: { status: "Available" } }, { $count: "count" }],
+                        reserved: [{ $match: { status: "Reserved" } }, { $count: "count" }],
+                        sold: [{ $match: { status: "Sold" } }, { $count: "count" }],
+                    },
                 },
-                1,
-                0,
-              ],
+            ]),
+
+            // Lead KPIs — single aggregation instead of 4 countDocuments
+            Lead.aggregate([
+                {
+                    $facet: {
+                        openOpportunities: [
+                            { $match: { status: { $nin: ["Won", "Lost"] } } },
+                            { $count: "count" },
+                        ],
+                        newEnquiriesToday: [
+                            { $match: { createdAt: { $gte: todayStart, $lte: todayEnd } } },
+                            { $count: "count" },
+                        ],
+                        overdueFollowUps: [
+                            {
+                                $match: {
+                                    status: { $nin: ["Won", "Lost"] },
+                                    nextFollowUpAt: { $lt: now },
+                                },
+                            },
+                            { $count: "count" },
+                        ],
+                        totalLeadsCount: [{ $count: "count" }],
+                        monthlyLeadsCount: [
+                            { $match: { createdAt: { $gte: startOfMonth, $lte: endOfMonth } } },
+                            { $count: "count" },
+                        ],
+                    },
+                },
+            ]),
+
+            // Reservation KPIs — single aggregation instead of 2 countDocuments
+            Reservation.aggregate([
+                {
+                    $facet: {
+                        totalReservations: [
+                            { $match: { status: "Confirmed" } },
+                            { $count: "count" },
+                        ],
+                        pendingPayments: [
+                            { $match: { paymentStatus: "Pending" } },
+                            { $count: "count" },
+                        ],
+                    },
+                },
+            ]),
+
+            // Sale KPIs — single aggregation instead of aggregate + countDocuments
+            Sale.aggregate([
+                {
+                    $facet: {
+                        salesRevenue: [
+                            { $match: { status: "Completed" } },
+                            { $group: { _id: null, total: { $sum: "$pricing.finalSalePrice" } } },
+                        ],
+                        completedSalesCount: [
+                            { $match: { status: "Completed" } },
+                            { $count: "count" },
+                        ],
+                        monthlyCompletedSalesCount: [
+                            {
+                                $match: {
+                                    status: "Completed",
+                                    saleDate: { $gte: startOfMonth, $lte: endOfMonth },
+                                },
+                            },
+                            { $count: "count" },
+                        ],
+                    },
+                },
+            ]),
+
+            // 2a. Lead momentum
+            Lead.aggregate([
+                { $match: { createdAt: { $gte: startOfMonth, $lte: endOfMonth } } },
+                {
+                    $group: {
+                        _id: {
+                            $subtract: [
+                                { $dayOfMonth: "$createdAt" },
+                                { $mod: [{ $subtract: [{ $dayOfMonth: "$createdAt" }, 1] }, 5] },
+                            ],
+                        },
+                        qualifiedLeads: {
+                            $sum: {
+                                $cond: [
+                                    {
+                                        $in: [
+                                            "$status",
+                                            [
+                                                "Qualified",
+                                                "Test Drive",
+                                                "Visit Scheduled",
+                                                "Negotiation",
+                                                "Reserved",
+                                                "Booked",
+                                                "Won",
+                                            ],
+                                        ],
+                                    },
+                                    1,
+                                    0,
+                                ],
+                            },
+                        },
+                    },
+                },
+                { $sort: { _id: 1 } },
+            ]),
+
+            // 2b. Sold momentum
+            Sale.aggregate([
+                { $match: { saleDate: { $gte: startOfMonth, $lte: endOfMonth } } },
+                {
+                    $group: {
+                        _id: {
+                            $subtract: [
+                                { $dayOfMonth: "$saleDate" },
+                                { $mod: [{ $subtract: [{ $dayOfMonth: "$saleDate" }, 1] }, 5] },
+                            ],
+                        },
+                        vehiclesSold: { $sum: 1 },
+                    },
+                },
+                { $sort: { _id: 1 } },
+            ]),
+
+            // 3. Enquiry Sources (Bar Chart Data)
+            Lead.aggregate([
+                { $group: { _id: "$source", count: { $sum: 1 } } },
+                { $sort: { count: -1 } },
+                { $limit: 6 },
+                { $project: { _id: 0, source: "$_id", count: 1 } },
+            ]),
+
+            // 4. Latest Opportunities (Recent Leads Table)
+            Lead.find()
+                .sort("-createdAt")
+                .limit(5)
+                .populate("customer", "name customerNumber")
+                .populate("assignedTo", "name")
+                .select("interestedVehicle status customer assignedTo createdAt")
+                .lean(),
+
+            // 5. Showroom Activity (Recent Activities)
+            Lead.find()
+                .sort("-updatedAt")
+                .limit(4)
+                .populate("customer", "name")
+                .select("status customer updatedAt")
+                .lean(),
+        ]);
+
+        // --- Extract counts from facet results (fallback to 0) ---
+        const v = vehicleStats[0] || {};
+        const liveInventoryCount = v.liveInventory?.[0]?.count || 0;
+        const availableCars = v.available?.[0]?.count || 0;
+        const reservedCars = v.reserved?.[0]?.count || 0;
+        const soldCars = v.sold?.[0]?.count || 0;
+
+        const l = leadStats[0] || {};
+        const openOpportunities = l.openOpportunities?.[0]?.count || 0;
+        const newEnquiriesToday = l.newEnquiriesToday?.[0]?.count || 0;
+        const overdueFollowUps = l.overdueFollowUps?.[0]?.count || 0;
+        const totalLeadsCount = l.totalLeadsCount?.[0]?.count || 0;
+        const monthlyLeadsCount = l.monthlyLeadsCount?.[0]?.count || 0;
+
+        const r = reservationStats[0] || {};
+        const totalReservations = r.totalReservations?.[0]?.count || 0;
+        const pendingPayments = r.pendingPayments?.[0]?.count || 0;
+
+        const s = saleStats[0] || {};
+        const salesRevenue = s.salesRevenue?.[0]?.total || 0;
+        const completedSalesCount = s.completedSalesCount?.[0]?.count || 0;
+        const monthlyCompletedSalesCount = s.monthlyCompletedSalesCount?.[0]?.count || 0;
+
+        // Conversion rate scoped to the current month so numerator & denominator
+        // describe the same population.
+        const conversionRate = monthlyLeadsCount
+            ? Number(((monthlyCompletedSalesCount / monthlyLeadsCount) * 100).toFixed(1))
+            : 0;
+
+        // Format chart data to match UI (1-5, 6-10, 11-15, 16-20, 21-25, 26-30/31)
+        const formattedMomentum = [
+            { period: "1-5", qualifiedLeads: 0, vehiclesSold: 0 },
+            { period: "6-10", qualifiedLeads: 0, vehiclesSold: 0 },
+            { period: "11-15", qualifiedLeads: 0, vehiclesSold: 0 },
+            { period: "16-20", qualifiedLeads: 0, vehiclesSold: 0 },
+            { period: "21-25", qualifiedLeads: 0, vehiclesSold: 0 },
+            { period: "26-31", qualifiedLeads: 0, vehiclesSold: 0 },
+        ];
+
+        momentumData.forEach(({ _id, qualifiedLeads }) => {
+            if (typeof _id !== "number") return;
+            const idx = Math.min(Math.floor((_id - 1) / 5), 5);
+            formattedMomentum[idx].qualifiedLeads += qualifiedLeads;
+        });
+
+        soldMomentum.forEach(({ _id, vehiclesSold }) => {
+            if (typeof _id !== "number") return;
+            const idx = Math.min(Math.floor((_id - 1) / 5), 5);
+            formattedMomentum[idx].vehiclesSold += vehiclesSold;
+        });
+
+        // Return structured response exactly as frontend needs
+        return ok(res, {
+            kpis: {
+                liveInventory: {
+                    total: liveInventoryCount,
+                    available: availableCars,
+                    reserved: reservedCars,
+                    sold: soldCars,
+                },
+                openOpportunities: {
+                    total: openOpportunities,
+                    newEnquiries: newEnquiriesToday,
+                    overdueFollowUps: overdueFollowUps,
+                },
+                reservations: {
+                    total: totalReservations,
+                    pendingPayments: pendingPayments,
+                },
+                salesRevenue: {
+                    total: salesRevenue,
+                    completedSales: completedSalesCount,
+                    conversionRate: conversionRate,
+                },
             },
-          },
-        },
-      },
-      { $sort: { _id: 1 } },
-    ]);
-
-    const soldMomentum = await Sale.aggregate([
-      { $match: { saleDate: { $gte: startOfMonth, $lte: endOfMonth } } },
-      {
-        $group: {
-          _id: {
-            $subtract: [
-              { $dayOfMonth: "$saleDate" },
-              { $mod: [{ $subtract: [{ $dayOfMonth: "$saleDate" }, 1] }, 5] },
-            ],
-          },
-          vehiclesSold: { $sum: 1 },
-        },
-      },
-      { $sort: { _id: 1 } },
-    ]);
-
-    // Format chart data to match UI (1-5, 6-10, 11-15, 16-20, 21-25, 26-30/31)
-    const formattedMomentum = [
-      { period: "1-5", qualifiedLeads: 0, vehiclesSold: 0 },
-      { period: "6-10", qualifiedLeads: 0, vehiclesSold: 0 },
-      { period: "11-15", qualifiedLeads: 0, vehiclesSold: 0 },
-      { period: "16-20", qualifiedLeads: 0, vehiclesSold: 0 },
-      { period: "21-25", qualifiedLeads: 0, vehiclesSold: 0 },
-      { period: "26-31", qualifiedLeads: 0, vehiclesSold: 0 },
-    ];
-
-    momentumData.forEach(({ _id, qualifiedLeads }) => {
-      if (typeof _id !== "number") return;
-      const idx = Math.min(Math.floor((_id - 1) / 5), 5);
-      formattedMomentum[idx].qualifiedLeads += qualifiedLeads;
-    });
-
-    soldMomentum.forEach(({ _id, vehiclesSold }) => {
-      if (typeof _id !== "number") return;
-      const idx = Math.min(Math.floor((_id - 1) / 5), 5);
-      formattedMomentum[idx].vehiclesSold += vehiclesSold;
-    });
-
-    // 3. Enquiry Sources (Bar Chart Data)
-    const enquirySources = await Lead.aggregate([
-      { $group: { _id: "$source", count: { $sum: 1 } } },
-      { $sort: { count: -1 } },
-      { $limit: 6 },
-      { $project: { _id: 0, source: "$_id", count: 1 } },
-    ]);
-
-    // 4. Latest Opportunities (Recent Leads Table)
-    const latestOpportunities = await Lead.find()
-      .sort("-createdAt")
-      .limit(5)
-      .populate("customer", "name customerNumber")
-      .populate("assignedTo", "name")
-      .select("interestedVehicle status customer assignedTo createdAt")
-      .lean();
-
-    // 5. Showroom Activity (Recent Activities)
-    const showroomActivity = await Lead.find()
-      .sort("-updatedAt")
-      .limit(4)
-      .populate("customer", "name")
-      .select("status customer updatedAt")
-      .lean();
-
-    // Return structured response exactly as frontend needs
-    return ok(res, {
-      kpis: {
-        liveInventory: {
-          total: liveInventoryCount,
-          available: availableCars,
-          reserved: reservedCars,
-          sold: soldCars,
-        },
-        openOpportunities: {
-          total: openOpportunities,
-          newEnquiries: newEnquiriesToday,
-          overdueFollowUps: overdueFollowUps,
-        },
-        reservations: {
-          total: totalReservations,
-          pendingPayments: pendingPayments,
-        },
-        salesRevenue: {
-          total: salesRevenue,
-          completedSales: completedSalesCount,
-          conversionRate: conversionRate,
-        },
-      },
-      chartData: {
-        momentum: formattedMomentum,
-        enquirySources: enquirySources,
-      },
-      latestOpportunities,
-      showroomActivity,
-    });
-  } catch (err) {
-    next(err);
-  }
+            chartData: {
+                momentum: formattedMomentum,
+                enquirySources: enquirySources,
+            },
+            latestOpportunities,
+            showroomActivity,
+        });
+    } catch (err) {
+        next(err);
+    }
 };
-
-// export const getDashboardData = async (req, res, next) => {
-//     try {
-//         const now = new Date();
-//         const todayStart = getStartOfDay();
-//         const todayEnd = getEndOfDay();
-
-//         // Calculate 5-day periods for the current month (for the chart)
-//         const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
-//         const endOfMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0);
-
-//         // 1. KPI Cards Data
-//         const [
-//             liveInventoryCount,
-//             availableCars,
-//             reservedCars,
-//             soldCars,
-//             openOpportunities,
-//             newEnquiriesToday,
-//             overdueFollowUps,
-//             totalReservations,
-//             pendingPayments,
-//             salesRevenueAgg,
-//             completedSalesCount,
-//             totalLeadsCount
-//         ] = await Promise.all([
-//             // Live Inventory
-//             Vehicle.countDocuments({ status: { $in: ["Available", "Reserved", "Booked"] } }),
-//             Vehicle.countDocuments({ status: "Available" }),
-//             Vehicle.countDocuments({ status: "Reserved" }),
-//             Vehicle.countDocuments({ status: "Sold" }),
-
-//             // Open Opportunities (Leads)
-//             Lead.countDocuments({ status: { $nin: ["Won", "Lost"] } }),
-//             Lead.countDocuments({ createdAt: { $gte: todayStart, $lte: todayEnd } }),
-//             Lead.countDocuments({ status: { $nin: ["Won", "Lost"] }, nextFollowUpAt: { $lt: now } }),
-
-//             // Reservations & Payments
-//             Reservation.countDocuments({ status: "Confirmed" }), // Assuming Confirmed status
-//             Reservation.countDocuments({ paymentStatus: "Pending" }), // Assuming Pending payment
-
-//             // Sales Revenue
-//             Sale.aggregate([
-//                 { $match: { status: "Completed" } },
-//                 { $group: { _id: null, total: { $sum: "$pricing.finalSalePrice" } } }
-//             ]),
-//             Sale.countDocuments({ status: "Completed" }),
-//             Lead.countDocuments({})
-//         ]);
-
-//         const salesRevenue = salesRevenueAgg[0]?.total || 0;
-//         const conversionRate = totalLeadsCount ? Number(((completedSalesCount / totalLeadsCount) * 100).toFixed(1)) : 0;
-
-//         // 2. Lead & sale momentum (Chart Data - Grouped by 5-day periods)
-//         const momentumData = await Lead.aggregate([
-//             { $match: { createdAt: { $gte: startOfMonth, $lte: endOfMonth } } },
-//             {
-//                 $group: {
-//                     _id: {
-//                         $subtract: [
-//                             { $dayOfMonth: "$createdAt" },
-//                             { $mod: [{ $subtract: [{ $dayOfMonth: "$createdAt" }, 1] }, 5] }
-//                         ]
-//                     },
-//                     qualifiedLeads: {
-//                         $sum: { $cond: [{ $in: ["$status", ["Qualified", "Test Drive", "Visit Scheduled", "Negotiation", "Reserved", "Booked", "Won"]] }, 1, 0] }
-//                     }
-//                 }
-//             },
-//             { $sort: { "_id": 1 } }
-//         ]);
-
-//         const soldMomentum = await Sale.aggregate([
-//             { $match: { saleDate: { $gte: startOfMonth, $lte: endOfMonth } } },
-//             {
-//                 $group: {
-//                     _id: {
-//                         $subtract: [
-//                             { $dayOfMonth: "$saleDate" },
-//                             { $mod: [{ $subtract: [{ $dayOfMonth: "$saleDate" }, 1] }, 5] }
-//                         ]
-//                     },
-//                     vehiclesSold: { $sum: 1 }
-//                 }
-//             },
-//             { $sort: { "_id": 1 } }
-//         ]);
-
-//         // Format chart data to match UI (1-5, 6-10, 11-15, 16-20, 21-25, 26-30/31)
-//         const formattedMomentum = [
-//             { period: "1-5", qualifiedLeads: 0, vehiclesSold: 0 },
-//             { period: "6-10", qualifiedLeads: 0, vehiclesSold: 0 },
-//             { period: "11-15", qualifiedLeads: 0, vehiclesSold: 0 },
-//             { period: "16-20", qualifiedLeads: 0, vehiclesSold: 0 },
-//             { period: "21-25", qualifiedLeads: 0, vehiclesSold: 0 },
-//             { period: "26-31", qualifiedLeads: 0, vehiclesSold: 0 },
-//         ];
-
-//         momentumData.forEach(item => {
-//             if (item._id <= 5) formattedMomentum[0].qualifiedLeads = item.qualifiedLeads;
-//             else if (item._id <= 10) formattedMomentum[1].qualifiedLeads = item.qualifiedLeads;
-//             else if (item._id <= 15) formattedMomentum[2].qualifiedLeads = item.qualifiedLeads;
-//             else if (item._id <= 20) formattedMomentum[3].qualifiedLeads = item.qualifiedLeads;
-//             else if (item._id <= 25) formattedMomentum[4].qualifiedLeads = item.qualifiedLeads;
-//             else formattedMomentum[5].qualifiedLeads = item.qualifiedLeads;
-//         });
-
-//         soldMomentum.forEach(item => {
-//             if (item._id <= 5) formattedMomentum[0].vehiclesSold = item.vehiclesSold;
-//             else if (item._id <= 10) formattedMomentum[1].vehiclesSold = item.vehiclesSold;
-//             else if (item._id <= 15) formattedMomentum[2].vehiclesSold = item.vehiclesSold;
-//             else if (item._id <= 20) formattedMomentum[3].vehiclesSold = item.vehiclesSold;
-//             else if (item._id <= 25) formattedMomentum[4].vehiclesSold = item.vehiclesSold;
-//             else formattedMomentum[5].vehiclesSold = item.vehiclesSold;
-//         });
-
-//         // 3. Enquiry Sources (Bar Chart Data)
-//         const enquirySources = await Lead.aggregate([
-//             { $group: { _id: "$source", count: { $sum: 1 } } },
-//             { $sort: { count: -1 } },
-//             { $limit: 6 } // Show top 6 sources like screenshot
-//         ]);
-
-//         // 4. Latest Opportunities (Recent Leads Table)
-//         const latestOpportunities = await Lead.find()
-//             .sort("-createdAt")
-//             .limit(5)
-//             .populate("customer", "name customerNumber")
-//             .populate("assignedTo", "name")
-//             .select("interestedVehicle status customer assignedTo createdAt")
-//             .lean();
-
-//         // 5. Showroom Activity (Recent Activities)
-//         const showroomActivity = await Lead.find()
-//             .sort("-updatedAt")
-//             .limit(4)
-//             .populate("customer", "name")
-//             .select("status customer updatedAt")
-//             .lean();
-
-//         // Return structured response exactly as frontend needs
-//         return ok(res, {
-//             kpis: {
-//                 liveInventory: {
-//                     total: liveInventoryCount,
-//                     available: availableCars,
-//                     reserved: reservedCars,
-//                     sold: soldCars,
-//                 },
-//                 openOpportunities: {
-//                     total: openOpportunities,
-//                     newEnquiries: newEnquiriesToday,
-//                     overdueFollowUps: overdueFollowUps,
-//                 },
-//                 reservations: {
-//                     total: totalReservations,
-//                     pendingPayments: pendingPayments,
-//                 },
-//                 salesRevenue: {
-//                     total: salesRevenue,
-//                     completedSales: completedSalesCount,
-//                     conversionRate: conversionRate,
-//                 }
-//             },
-//             chartData: {
-//                 momentum: formattedMomentum,
-//                 enquirySources: enquirySources,
-//             },
-//             latestOpportunities,
-//             showroomActivity
-//         });
-
-//     } catch (err) {
-//         next(err);
-//     }
-// };
-
 export const getOverview = async (req, res, next) => {
     try {
         const scopeDate = parseRange(req);
@@ -1463,208 +1347,208 @@ export const getLocationAnalytics = async (req, res, next) => {
 
 
 const esc = (val) => {
-  if (val === null || val === undefined) return "";
-  let s = String(val);
-  if (s.includes('"') || s.includes(",") || s.includes("\n") || s.includes("\r")) {
-    s = '"' + s.replace(/"/g, '""') + '"';
-  }
-  return s;
+    if (val === null || val === undefined) return "";
+    let s = String(val);
+    if (s.includes('"') || s.includes(",") || s.includes("\n") || s.includes("\r")) {
+        s = '"' + s.replace(/"/g, '""') + '"';
+    }
+    return s;
 };
 
 const row = (arr) => arr.map(esc).join(",");
 const fmtDate = (d) => (d ? new Date(d).toISOString() : "");
 export const exportDashboardCSV = async (req, res, next) => {
-  try {
-    const now = new Date();
-    const todayStart = getStartOfDay(now);
-    const todayEnd   = getEndOfDay(now);
-    const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
-    const endOfMonth   = new Date(now.getFullYear(), now.getMonth() + 1, 0);
+    try {
+        const now = new Date();
+        const todayStart = getStartOfDay(now);
+        const todayEnd = getEndOfDay(now);
+        const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
+        const endOfMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0);
 
-    // ---------- 1. KPI aggregates (same queries as getDashboardData) ----------
-    const [
-      liveInventoryCount,
-      availableCars,
-      reservedCars,
-      soldCars,
-      openOpportunities,
-      newEnquiriesToday,
-      overdueFollowUps,
-      totalReservations,
-      pendingPayments,
-      salesRevenueAgg,
-      completedSalesCount,
-      totalLeadsCount,
-    ] = await Promise.all([
-      Vehicle.countDocuments({ status: { $in: ["Available", "Reserved", "Booked"] } }),
-      Vehicle.countDocuments({ status: "Available" }),
-      Vehicle.countDocuments({ status: "Reserved" }),
-      Vehicle.countDocuments({ status: "Sold" }),
-      Lead.countDocuments({ status: { $nin: ["Won", "Lost"] } }),
-      Lead.countDocuments({ createdAt: { $gte: todayStart, $lte: todayEnd } }),
-      Lead.countDocuments({ status: { $nin: ["Won", "Lost"] }, nextFollowUpAt: { $lt: now } }),
-      Reservation.countDocuments({ status: "Confirmed" }),
-      Reservation.countDocuments({ paymentStatus: "Pending" }),
-      Sale.aggregate([
-        { $match: { status: "Completed" } },
-        { $group: { _id: null, total: { $sum: "$pricing.finalSalePrice" } } },
-      ]),
-      Sale.countDocuments({ status: "Completed" }),
-      Lead.countDocuments({}),
-    ]);
+        // ---------- 1. KPI aggregates (same queries as getDashboardData) ----------
+        const [
+            liveInventoryCount,
+            availableCars,
+            reservedCars,
+            soldCars,
+            openOpportunities,
+            newEnquiriesToday,
+            overdueFollowUps,
+            totalReservations,
+            pendingPayments,
+            salesRevenueAgg,
+            completedSalesCount,
+            totalLeadsCount,
+        ] = await Promise.all([
+            Vehicle.countDocuments({ status: { $in: ["Available", "Reserved", "Booked"] } }),
+            Vehicle.countDocuments({ status: "Available" }),
+            Vehicle.countDocuments({ status: "Reserved" }),
+            Vehicle.countDocuments({ status: "Sold" }),
+            Lead.countDocuments({ status: { $nin: ["Won", "Lost"] } }),
+            Lead.countDocuments({ createdAt: { $gte: todayStart, $lte: todayEnd } }),
+            Lead.countDocuments({ status: { $nin: ["Won", "Lost"] }, nextFollowUpAt: { $lt: now } }),
+            Reservation.countDocuments({ status: "Confirmed" }),
+            Reservation.countDocuments({ paymentStatus: "Pending" }),
+            Sale.aggregate([
+                { $match: { status: "Completed" } },
+                { $group: { _id: null, total: { $sum: "$pricing.finalSalePrice" } } },
+            ]),
+            Sale.countDocuments({ status: "Completed" }),
+            Lead.countDocuments({}),
+        ]);
 
-    const salesRevenue = salesRevenueAgg[0]?.total || 0;
-    const conversionRate = totalLeadsCount
-      ? Number(((completedSalesCount / totalLeadsCount) * 100).toFixed(1))
-      : 0;
+        const salesRevenue = salesRevenueAgg[0]?.total || 0;
+        const conversionRate = totalLeadsCount
+            ? Number(((completedSalesCount / totalLeadsCount) * 100).toFixed(1))
+            : 0;
 
-    // ---------- 2. Momentum (5-day buckets) ----------
-    const momentumData = await Lead.aggregate([
-      { $match: { createdAt: { $gte: startOfMonth, $lte: endOfMonth } } },
-      {
-        $group: {
-          _id: {
-            $subtract: [
-              { $dayOfMonth: "$createdAt" },
-              { $mod: [{ $subtract: [{ $dayOfMonth: "$createdAt" }, 1] }, 5] },
-            ],
-          },
-          qualifiedLeads: {
-            $sum: {
-              $cond: [
-                { $in: ["$status", ["Qualified", "Test Drive", "Visit Scheduled", "Negotiation", "Reserved", "Booked", "Won"]] },
-                1,
-                0,
-              ],
+        // ---------- 2. Momentum (5-day buckets) ----------
+        const momentumData = await Lead.aggregate([
+            { $match: { createdAt: { $gte: startOfMonth, $lte: endOfMonth } } },
+            {
+                $group: {
+                    _id: {
+                        $subtract: [
+                            { $dayOfMonth: "$createdAt" },
+                            { $mod: [{ $subtract: [{ $dayOfMonth: "$createdAt" }, 1] }, 5] },
+                        ],
+                    },
+                    qualifiedLeads: {
+                        $sum: {
+                            $cond: [
+                                { $in: ["$status", ["Qualified", "Test Drive", "Visit Scheduled", "Negotiation", "Reserved", "Booked", "Won"]] },
+                                1,
+                                0,
+                            ],
+                        },
+                    },
+                },
             },
-          },
-        },
-      },
-      { $sort: { _id: 1 } },
-    ]);
+            { $sort: { _id: 1 } },
+        ]);
 
-    const soldMomentum = await Sale.aggregate([
-      { $match: { saleDate: { $gte: startOfMonth, $lte: endOfMonth } } },
-      {
-        $group: {
-          _id: {
-            $subtract: [
-              { $dayOfMonth: "$saleDate" },
-              { $mod: [{ $subtract: [{ $dayOfMonth: "$saleDate" }, 1] }, 5] },
-            ],
-          },
-          vehiclesSold: { $sum: 1 },
-        },
-      },
-      { $sort: { _id: 1 } },
-    ]);
+        const soldMomentum = await Sale.aggregate([
+            { $match: { saleDate: { $gte: startOfMonth, $lte: endOfMonth } } },
+            {
+                $group: {
+                    _id: {
+                        $subtract: [
+                            { $dayOfMonth: "$saleDate" },
+                            { $mod: [{ $subtract: [{ $dayOfMonth: "$saleDate" }, 1] }, 5] },
+                        ],
+                    },
+                    vehiclesSold: { $sum: 1 },
+                },
+            },
+            { $sort: { _id: 1 } },
+        ]);
 
-    const periods = [
-      { period: "1-5",   qualifiedLeads: 0, vehiclesSold: 0 },
-      { period: "6-10",  qualifiedLeads: 0, vehiclesSold: 0 },
-      { period: "11-15", qualifiedLeads: 0, vehiclesSold: 0 },
-      { period: "16-20", qualifiedLeads: 0, vehiclesSold: 0 },
-      { period: "21-25", qualifiedLeads: 0, vehiclesSold: 0 },
-      { period: "26-31", qualifiedLeads: 0, vehiclesSold: 0 },
-    ];
-    const bucket = (d) =>
-      d <= 5 ? 0 : d <= 10 ? 1 : d <= 15 ? 2 : d <= 20 ? 3 : d <= 25 ? 4 : 5;
+        const periods = [
+            { period: "1-5", qualifiedLeads: 0, vehiclesSold: 0 },
+            { period: "6-10", qualifiedLeads: 0, vehiclesSold: 0 },
+            { period: "11-15", qualifiedLeads: 0, vehiclesSold: 0 },
+            { period: "16-20", qualifiedLeads: 0, vehiclesSold: 0 },
+            { period: "21-25", qualifiedLeads: 0, vehiclesSold: 0 },
+            { period: "26-31", qualifiedLeads: 0, vehiclesSold: 0 },
+        ];
+        const bucket = (d) =>
+            d <= 5 ? 0 : d <= 10 ? 1 : d <= 15 ? 2 : d <= 20 ? 3 : d <= 25 ? 4 : 5;
 
-    momentumData.forEach((i) => { periods[bucket(i._id)].qualifiedLeads = i.qualifiedLeads; });
-    soldMomentum.forEach((i) => { periods[bucket(i._id)].vehiclesSold   = i.vehiclesSold;   });
+        momentumData.forEach((i) => { periods[bucket(i._id)].qualifiedLeads = i.qualifiedLeads; });
+        soldMomentum.forEach((i) => { periods[bucket(i._id)].vehiclesSold = i.vehiclesSold; });
 
-    // ---------- 3. Enquiry sources (top 6) ----------
-    const enquirySources = await Lead.aggregate([
-      { $group: { _id: "$source", count: { $sum: 1 } } },
-      { $sort: { count: -1 } },
-      { $limit: 6 },
-    ]);
+        // ---------- 3. Enquiry sources (top 6) ----------
+        const enquirySources = await Lead.aggregate([
+            { $group: { _id: "$source", count: { $sum: 1 } } },
+            { $sort: { count: -1 } },
+            { $limit: 6 },
+        ]);
 
-    // ---------- 4. Latest opportunities ----------
-    const latestOpportunities = await Lead.find()
-      .sort("-createdAt")
-      .limit(5)
-      .populate("customer", "name customerNumber")
-      .populate("assignedTo", "name")
-      .select("interestedVehicle status customer assignedTo createdAt")
-      .lean();
+        // ---------- 4. Latest opportunities ----------
+        const latestOpportunities = await Lead.find()
+            .sort("-createdAt")
+            .limit(5)
+            .populate("customer", "name customerNumber")
+            .populate("assignedTo", "name")
+            .select("interestedVehicle status customer assignedTo createdAt")
+            .lean();
 
-    // ---------- 5. Showroom activity ----------
-    const showroomActivity = await Lead.find()
-      .sort("-updatedAt")
-      .limit(4)
-      .populate("customer", "name")
-      .select("status customer updatedAt")
-      .lean();
+        // ---------- 5. Showroom activity ----------
+        const showroomActivity = await Lead.find()
+            .sort("-updatedAt")
+            .limit(4)
+            .populate("customer", "name")
+            .select("status customer updatedAt")
+            .lean();
 
-    // ---------- Build multi-section CSV ----------
-    const lines = [];
+        // ---------- Build multi-section CSV ----------
+        const lines = [];
 
-    // Header block
-    lines.push(row(["Dashboard Export"]));
-    lines.push(row(["Generated At", fmtDate(now)]));
-    lines.push("");
+        // Header block
+        lines.push(row(["Dashboard Export"]));
+        lines.push(row(["Generated At", fmtDate(now)]));
+        lines.push("");
 
-    // KPIs
-    lines.push(row(["--- KPIs ---"]));
-    lines.push(row(["Metric", "Value"]));
-    lines.push(row(["Live Inventory — Total",      liveInventoryCount]));
-    lines.push(row(["Live Inventory — Available",  availableCars]));
-    lines.push(row(["Live Inventory — Reserved",   reservedCars]));
-    lines.push(row(["Live Inventory — Sold",       soldCars]));
-    lines.push(row(["Open Opportunities",          openOpportunities]));
-    lines.push(row(["New Enquiries Today",         newEnquiriesToday]));
-    lines.push(row(["Overdue Follow-ups",          overdueFollowUps]));
-    lines.push(row(["Reservations — Confirmed",    totalReservations]));
-    lines.push(row(["Reservations — Pending Pay",  pendingPayments]));
-    lines.push(row(["Sales Revenue",               salesRevenue]));
-    lines.push(row(["Completed Sales",             completedSalesCount]));
-    lines.push(row(["Conversion Rate (%)",         conversionRate]));
-    lines.push("");
+        // KPIs
+        lines.push(row(["--- KPIs ---"]));
+        lines.push(row(["Metric", "Value"]));
+        lines.push(row(["Live Inventory — Total", liveInventoryCount]));
+        lines.push(row(["Live Inventory — Available", availableCars]));
+        lines.push(row(["Live Inventory — Reserved", reservedCars]));
+        lines.push(row(["Live Inventory — Sold", soldCars]));
+        lines.push(row(["Open Opportunities", openOpportunities]));
+        lines.push(row(["New Enquiries Today", newEnquiriesToday]));
+        lines.push(row(["Overdue Follow-ups", overdueFollowUps]));
+        lines.push(row(["Reservations — Confirmed", totalReservations]));
+        lines.push(row(["Reservations — Pending Pay", pendingPayments]));
+        lines.push(row(["Sales Revenue", salesRevenue]));
+        lines.push(row(["Completed Sales", completedSalesCount]));
+        lines.push(row(["Conversion Rate (%)", conversionRate]));
+        lines.push("");
 
-    // Momentum
-    lines.push(row(["--- Lead & Sale Momentum (This Month) ---"]));
-    lines.push(row(["Period", "Qualified Leads", "Vehicles Sold"]));
-    periods.forEach((p) => lines.push(row([p.period, p.qualifiedLeads, p.vehiclesSold])));
-    lines.push("");
+        // Momentum
+        lines.push(row(["--- Lead & Sale Momentum (This Month) ---"]));
+        lines.push(row(["Period", "Qualified Leads", "Vehicles Sold"]));
+        periods.forEach((p) => lines.push(row([p.period, p.qualifiedLeads, p.vehiclesSold])));
+        lines.push("");
 
-    // Enquiry sources
-    lines.push(row(["--- Top Enquiry Sources ---"]));
-    lines.push(row(["Source", "Count"]));
-    enquirySources.forEach((s) => lines.push(row([s._id || "unknown", s.count])));
-    lines.push("");
+        // Enquiry sources
+        lines.push(row(["--- Top Enquiry Sources ---"]));
+        lines.push(row(["Source", "Count"]));
+        enquirySources.forEach((s) => lines.push(row([s._id || "unknown", s.count])));
+        lines.push("");
 
-    // Latest opportunities
-    lines.push(row(["--- Latest Opportunities ---"]));
-    lines.push(row(["Lead / Customer", "Interested In", "Status", "Assigned To", "Created At"]));
-    latestOpportunities.forEach((l) =>
-      lines.push(
-        row([
-          l.customer?.name || "",
-          l.interestedVehicle || "",
-          l.status || "",
-          l.assignedTo?.name || "",
-          fmtDate(l.createdAt),
-        ])
-      )
-    );
-    lines.push("");
+        // Latest opportunities
+        lines.push(row(["--- Latest Opportunities ---"]));
+        lines.push(row(["Lead / Customer", "Interested In", "Status", "Assigned To", "Created At"]));
+        latestOpportunities.forEach((l) =>
+            lines.push(
+                row([
+                    l.customer?.name || "",
+                    l.interestedVehicle || "",
+                    l.status || "",
+                    l.assignedTo?.name || "",
+                    fmtDate(l.createdAt),
+                ])
+            )
+        );
+        lines.push("");
 
-    // Showroom activity
-    lines.push(row(["--- Showroom Activity ---"]));
-    lines.push(row(["Customer", "Status", "Updated At"]));
-    showroomActivity.forEach((s) =>
-      lines.push(row([s.customer?.name || "", s.status || "", fmtDate(s.updatedAt)]))
-    );
+        // Showroom activity
+        lines.push(row(["--- Showroom Activity ---"]));
+        lines.push(row(["Customer", "Status", "Updated At"]));
+        showroomActivity.forEach((s) =>
+            lines.push(row([s.customer?.name || "", s.status || "", fmtDate(s.updatedAt)]))
+        );
 
-    const csv = "\uFEFF" + lines.join("\r\n");
-    const filename = `dashboard_export_${new Date().toISOString().slice(0, 10)}.csv`;
+        const csv = "\uFEFF" + lines.join("\r\n");
+        const filename = `dashboard_export_${new Date().toISOString().slice(0, 10)}.csv`;
 
-    res.setHeader("Content-Type", "text/csv; charset=utf-8");
-    res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
-    res.setHeader("Cache-Control", "no-store");
-    return res.status(200).send(csv);
-  } catch (err) {
-    next(err);
-  }
+        res.setHeader("Content-Type", "text/csv; charset=utf-8");
+        res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
+        res.setHeader("Cache-Control", "no-store");
+        return res.status(200).send(csv);
+    } catch (err) {
+        next(err);
+    }
 };
