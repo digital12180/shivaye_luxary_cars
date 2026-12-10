@@ -12,6 +12,7 @@ import Brand from "../models/Brand.js"
 import Reservation from "../models/Reservation.js";
 import Sale from "../models/Sale.js"
 import { wa } from "../utils/whatsapp.js"
+import services  from "../services/appservice.email.js"
 
 
 const STAGE_RANK = {
@@ -47,6 +48,7 @@ export const publicCreateLead = async (req, res, next) => {
 
         // 3. Validate Vehicle
         // NOTE: Agar deleted vehicle ko bhi allow karna hai to .setOptions({ skipMiddleware: true }) use karein
+       console.log("--------------------------------------",vehicleId)
         const vehicle = await Vehicle.findOne({ _id: vehicleId, deletedAt: null });
         if (!vehicle) return fail(res, `Vehicle not found (id: ${vehicleId})`, 404);
 
@@ -213,7 +215,7 @@ export const publicCreateLead = async (req, res, next) => {
         });
 
         const mobile = customer.phone.startsWith('+') ? customer.phone : `+91${customer.phone}`;
-
+        await services.email.sendLeadCreateEmail(customer.email, customer.name, carName);
         await wa.sendLeadCreateMessage(mobile, customer.name, carName);
         // 13. Success response
         return ok(res, { lead, isDuplicate: false, campaignMatched: !!campaign }, "Enquiry submitted successfully", 201);

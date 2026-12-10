@@ -11,6 +11,8 @@ import { sendNotification } from "../services/notification.service.js";
 import { extractAttribution } from "../services/attribution.service.js";
 import { notifyReservationConfirmed } from "../services/notification.service.js"
 import { captureLocation } from "../services/geolocation.service.js"
+import services from "../services/appservice.email.js"
+
 
 const generateReservationNumber = () => {
     const date = new Date();
@@ -229,7 +231,7 @@ export const publicCreateReservation = async (req, res, next) => {
 
         /* 6. Create reservation — vehicle stays "Available" */
         const { vehicleSnapshot, buyerSnapshot } = buildSnapshots(vehicle, customer);
-        const expiresAt =  new Date(Date.now() + 3 * 24 * 60 * 60 * 1000); 
+        const expiresAt = new Date(Date.now() + 3 * 24 * 60 * 60 * 1000);
 
         const reservation = await Reservation.create({
             reservationNumber: await generateReservationNumber(),
@@ -338,7 +340,7 @@ export const createReservationManual = async (req, res, next) => {
             amountPaid: 0,
             amountDue: finalDepositAmount,
             paymentCheck: "Pending",
-            paymentStatus: "pending",           
+            paymentStatus: "pending",
             status: "Active",
             transactionReference,
             cancellationRefund,
@@ -376,7 +378,7 @@ export const listReservations = async (req, res, next) => {
 
         if (status) filter.status = status;
         if (paymentCheck) filter.paymentCheck = paymentCheck;
-        if (paymentStatus) filter.paymentStatus = paymentStatus;   
+        if (paymentStatus) filter.paymentStatus = paymentStatus;
         if (customer) filter.customer = customer;
         if (vehicle) filter.vehicle = vehicle;
 
@@ -385,7 +387,7 @@ export const listReservations = async (req, res, next) => {
             if (fromDate) filter.reservationDate.$gte = new Date(fromDate);
             if (toDate) {
                 const end = new Date(toDate);
-                end.setUTCHours(23, 59, 59, 999);                    
+                end.setUTCHours(23, 59, 59, 999);
                 filter.reservationDate.$lte = end;
             }
         }
@@ -393,7 +395,7 @@ export const listReservations = async (req, res, next) => {
         if (expiringSoon === "true") {
             const in24h = new Date(Date.now() + 24 * 60 * 60 * 1000);
             filter.expiresAt = { $lte: in24h, $gte: new Date() };
-            if (!filter.status) filter.status = "Active";              
+            if (!filter.status) filter.status = "Active";
         }
 
         if (search) {
@@ -829,20 +831,6 @@ export const requestRefund = async (req, res, next) => {
         };
 
         await reservation.save();
-
-        await sendNotification({
-            recipientType: "staff",
-            to: process.env.ADMIN_EMAIL || "admin@shivayeluxurycars.com",
-            channel: "email",
-            type: "custom",
-            title: `Refund request — ${scenario === "physical_inspection" ? "AUTO" : "REVIEW"} — ${reservation.reservationNumber}`,
-            body:
-                scenario === "physical_inspection"
-                    ? `Customer ${reservation.buyerSnapshot?.name} requested full refund after physical inspection. Amount: ₹${refundAmount}.`
-                    : `Customer ${reservation.buyerSnapshot?.name} requested refund (no visit). Message: ${customerMessage || reason || "-"}. Amount: ₹${refundAmount}.`,
-            relatedTo: { reservation: reservation._id },
-        });
-
         return ok(
             res,
             {
@@ -1039,6 +1027,7 @@ export const processRefundRequest = async (req, res, next) => {
                 },
             });
         }
+        await services.email.initiateRefund(reservation._id);
 
         return ok(
             res,

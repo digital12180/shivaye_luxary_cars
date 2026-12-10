@@ -9,6 +9,8 @@ import {
 } from "../utils/jwt.js";
 import { sendForgotPasswordEmail } from "../services/email.service.js";
 import { wa } from "../utils/whatsapp.js"
+import services from "../services/appservice.email.js"
+
 
 
 const cookieOpts = {
@@ -75,6 +77,7 @@ export async function sendCustomerLoginOTP(req, res) {
             { $set: { otpLastSentAt: new Date(), otp: result.otp } }
         );
         const mobile = customer.phone.startsWith('+') ? customer.phone : `+91${customer.phone}`;
+        await services.email.sendOtpEmail(customer.email, result.otp, customer.name);
         await wa.sendOTP(mobile);
         return res.json({
             success: true,
@@ -296,7 +299,7 @@ export async function verifyCustomerLoginOTP(req, res) {
         // } else {
         //     res.status(400).send({ success: false, message: 'Invalid OTP' });
         // }
-        
+
         return res.json({
             success: true,
             message: "Login successful",

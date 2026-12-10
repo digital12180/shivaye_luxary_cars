@@ -11,6 +11,8 @@ import { ok, fail } from "../utils/response.js";
 import { notifyPaymentSuccess } from "../services/notification.service.js"
 import { wa } from "../utils/whatsapp.js"
 import { configDotenv } from "dotenv";
+import services from "../services/appservice.email.js"
+
 configDotenv();
 /* ============================================================
    Razorpay client (lazy init)
@@ -512,7 +514,9 @@ export const verifyPayment = async (req, res, next) => {
     await session.commitTransaction();
     transactionCommitted = true;
 
-    await notifyPaymentSuccess(payment, reservation).catch(console.error);
+    // await notifyPaymentSuccess(payment, reservation).catch(console.error);
+
+    await services.email.sendReservationConfirmEmail(customer.email, { name: name, car: carName });
 
     await wa.sendReservationConfirmMessage(mobile, {
       name, resId, car: carName, date, time, validDate, validTime

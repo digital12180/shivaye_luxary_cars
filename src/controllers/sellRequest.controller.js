@@ -8,14 +8,6 @@ import mongoose from "mongoose";
 import { captureLocation } from "../services/geolocation.service.js"
 
 
-const PUBLIC_FIELDS = [
-    "sellerName", "phone", "email", "city", "preferredContactTime",
-    "brand", "model", "variant", "bodyType", "year", "registrationYear",
-    "fuel", "transmission", "kilometres", "ownership", "exteriorColour",
-    "registrationNumber", "vehicleLocation", "conditionDescription",
-    "chasisNumber", "marketPrice", "askingPrice", "photos",
-];
-
 const pick = (obj, keys) =>
     keys.reduce((acc, k) => {
         if (obj[k] !== undefined) acc[k] = obj[k];

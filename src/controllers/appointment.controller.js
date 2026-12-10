@@ -6,6 +6,7 @@ import LeadActivity from "../models/leadActivity.js";
 import { ok, fail } from "../utils/response.js";
 import { sendNotification } from "../services/notification.service.js";
 import { wa } from "../utils/whatsapp.js"
+import services from "../services/appservice.email.js"
 
 
 export const publicCreateAppointment = async (req, res, next) => {
@@ -112,6 +113,8 @@ export const publicCreateAppointment = async (req, res, next) => {
         const formattedTime = when.toLocaleTimeString('en-IN', {
             hour: '2-digit', minute: '2-digit', hour12: true
         });
+        await services.email.sendBookingConfirmationEmail(email, { name: lead.name, car: carName });
+
         await wa.sendBookingConfirmationMessage(mobile, {
             name: lead.name, bookingId, car: carName, date: formattedDate, time: formattedTime
         });
