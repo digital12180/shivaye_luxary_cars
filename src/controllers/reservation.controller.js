@@ -469,9 +469,7 @@ export const listReservations = async (req, res, next) => {
         next(err);
     }
 };
-/* ============================================================
-   CRM — Get single reservation (unchanged)
-   ============================================================ */
+
 export const getReservation = async (req, res, next) => {
     try {
         const reservation = await Reservation.findById(req.params.id)
@@ -500,9 +498,7 @@ export const getReservation = async (req, res, next) => {
     }
 };
 
-/* ============================================================
-   CRM — Update reservation (unchanged)
-   ============================================================ */
+
 export const updateReservation = async (req, res, next) => {
     try {
         const protectedFields = [
@@ -531,9 +527,7 @@ export const updateReservation = async (req, res, next) => {
     }
 };
 
-/* ============================================================
-   CRM — Assign to sales exec (unchanged)
-   ============================================================ */
+
 export const assignReservation = async (req, res, next) => {
     try {
         const { assignedTo } = req.body;
@@ -552,9 +546,7 @@ export const assignReservation = async (req, res, next) => {
     }
 };
 
-/* ============================================================
-   CRM — Confirm reservation manually
-   ============================================================ */
+
 export const confirmReservation = async (req, res, next) => {
     try {
         const reservation = await Reservation.findById(req.params.id);
@@ -594,9 +586,7 @@ export const confirmReservation = async (req, res, next) => {
     }
 };
 
-/* ============================================================
-   CRM — Extend reservation (unchanged)
-   ============================================================ */
+
 export const extendReservation = async (req, res, next) => {
     try {
         const reservation = await Reservation.findById(req.params.id);
@@ -637,9 +627,6 @@ export const extendReservation = async (req, res, next) => {
     }
 };
 
-/* ============================================================
-   CRM — Cancel reservation
-   ============================================================ */
 export const cancelReservation = async (req, res, next) => {
     try {
         const { cancellationReason, cancellationCategory } = req.body;
@@ -693,9 +680,6 @@ export const cancelReservation = async (req, res, next) => {
     }
 };
 
-/* ============================================================
-   CRM — Mark as completed (unchanged)
-   ============================================================ */
 export const completeReservation = async (req, res, next) => {
     try {
         const { convertedToSale } = req.body;

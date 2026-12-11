@@ -38,9 +38,7 @@ export async function sendCustomerLoginOTP(req, res) {
 
         const customer = await Customer.findOne({ phone: phone.trim() });
 
-        // 🔒 Do NOT reveal whether phone exists? 
-        // For a car-reservation site it's usually okay to say "not registered".
-        // If you want privacy, always return success and only send if exists.
+       
         if (!customer) {
             return res.status(404).json({
                 success: false,
@@ -91,102 +89,6 @@ export async function sendCustomerLoginOTP(req, res) {
         return res.status(500).json({ success: false, message: "Server error" });
     }
 }
-/**
- * POST /api/auth/customer/verify-otp
- * body: { phone, code }
- */
-// export async function verifyCustomerLoginOTP(req, res) {
-//     try {
-//         const { phone, code } = req.body;
-
-//         if (!phone || !code) {
-//             return res.status(400).json({ success: false, message: "Phone and code required" });
-//         }
-
-//         const customer = await Customer.findOne({ phone: phone.trim() })
-//             .select("+otpAttempts");   // if using programmable branch
-
-//         if (!customer) {
-//             return res.status(404).json({ success: false, message: "Customer not found" });
-//         }
-
-//         // Brute-force guard (works for both verify & programmable paths)
-//         if (customer.otpAttempts >= 5) {
-//             return res.status(429).json({
-//                 success: false,
-//                 message: "Too many attempts. Request a new OTP.",
-//             });
-//         }
-
-//         // Verify with Twilio
-//         // const result = await twilioService.verifyOTP(phone, code);
-
-//         // if (!result.success) {
-//         //     // Increment attempts
-//         //     await Customer.updateOne(
-//         //         { _id: customer._id },
-//         //         { $inc: { otpAttempts: 1 } }
-//         //     );
-//         //     return res.status(400).json({
-//         //         success: false,
-//         //         message: "Invalid or expired OTP",
-//         //     });
-//         // }
-//         if (code !== customer.otp) { // For testing, accept a fixed OTP
-//             await Customer.updateOne(
-//                 { _id: customer._id },
-//                 { $inc: { otpAttempts: 1 } }
-//             );
-//             return res.status(400).json({
-//                 success: false,
-//                 message: "Invalid or expired OTP",
-//             });
-//         }
-
-//         // ✅ Success → mark verified, reset counters
-//         customer.isVerified = true;
-//         customer.otpAttempts = 0;
-//         customer.otpLastSentAt = null;
-//         customer.lastContactedAt = new Date();
-
-//         const accessToken = signAccessToken(customer);
-//         const refreshToken = signRefreshToken(customer);
-
-//         // Store hash of refresh token (your schema has refreshTokenHash)
-//         customer.refreshTokenHash = crypto
-//             .createHash("sha256")
-//             .update(refreshToken)
-//             .digest("hex");
-
-//         await customer.save();
-
-//         // Cookie (recommended) or return tokens in body
-//         res.cookie("refreshToken", refreshToken, {
-//             httpOnly: true,
-//             secure: process.env.NODE_ENV === "production",
-//             sameSite: "strict",
-//             maxAge: 30 * 24 * 60 * 60 * 1000,
-//         });
-
-//         return res.json({
-//             success: true,
-//             message: "Login successful",
-//             accessToken,
-//             customer: {
-//                 id: customer._id,
-//                 customerNumber: customer.customerNumber,
-//                 name: customer.name,
-//                 phone: customer.phone,
-//                 email: customer.email,
-//                 isVerified: customer.isVerified,
-//             },
-//         });
-//     } catch (err) {
-//         console.error("verifyCustomerLoginOTP error:", err);
-//         return res.status(500).json({ success: false, message: "Server error" });
-//     }
-// }
-
 
 async function verifyOtpLocally(customer, code) {
     // No OTP on record → treat as invalid

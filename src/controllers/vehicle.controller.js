@@ -211,31 +211,6 @@ export const toggleVehicleFeatured = async (req, res, next) => {
         next(err);
     }
 };
-/* ============================================================
-   PUBLIC — GET /api/v1/vehicles/:slugOrId
-   ============================================================ */
-// export const getVehicle = async (req, res, next) => {
-//     try {
-//         const { slugOrId } = req.params;
-//         const query = mongoose.isValidObjectId(slugOrId)
-//             ? { _id: slugOrId }
-//             : { slug: slugOrId };
-
-//         const vehicle = await Vehicle.findOne(query)
-//             .populate("brandRef", "name logo slug website country")
-//             .populate("categoryRef", "name slug description")
-//             .populate("soldTo", "name phone city")
-//             .populate("saleExecutive", "name");
-
-//         if (!vehicle) return fail(res, "Vehicle not found", 404);
-
-//         await Vehicle.updateOne({ _id: vehicle._id }, { $inc: { views: 1 } });
-
-//         return ok(res, vehicle);
-//     } catch (err) {
-//         next(err);
-//     }
-// };
 
 
 export const getVehicle = async (req, res, next) => {
@@ -527,75 +502,6 @@ export const updateVehicle = async (req, res, next) => {
         next(err);
     }
 };
-
-/* ============================================================
-   ADMIN — PATCH /api/v1/vehicles/:id/status
-   ============================================================ */
-
-// export const updateStatus = async (req, res, next) => {
-//     try {
-//         const { status } = req.body;
-//         const allowed = ["Available", "Reserved", "Booked", "Sold", "Inactive"];
-//         if (!allowed.includes(status))
-//             return fail(res, "Invalid status value", 400);
-
-//         const update = { status, updatedBy: req.user._id };
-//         if (status === "Reserved") update.reservedAt = new Date();
-//         if (status === "Sold") update.soldAt = new Date();
-
-//         // 1. Vehicle ka status update karein
-//         const vehicle = await Vehicle.findByIdAndUpdate(req.params.id, update, { new: true });
-//         if (!vehicle) return fail(res, "Vehicle not found", 404);
-
-//         // 2. Agar status "Sold" hai, toh Sale model mein entry banayein
-//         if (status === "Sold") {
-//             // Check karein ki kya pehle se is vehicle ki sale ho chuki hai?
-//             const existingSale = await Sale.findOne({ vehicle: vehicle._id });
-
-//             if (!existingSale) {
-//                 // Sale entry create karein
-//                 // Note: Yahan agar aapke paas buyer (customer) ki details hain (req.body se), 
-//                 // toh unko yahan pass kar sakte hain. Abhi ke liye hum dummy/default bhej rahe hain.
-//                 const salePayload = {
-//                     vehicle: vehicle._id,
-//                     customer: req.body.customerId, // Agar frontend se customerId aa raha hai toh isko uncomment karein
-//                     salesExecutive: req.user._id,
-//                     vehicleSnapshot: {
-//                         stockId: vehicle.stockId,
-//                         brand: vehicle.brand,
-//                         model: vehicle.model,
-//                         variant: vehicle.variant,
-//                         year: vehicle.year,
-//                         fuelType: vehicle.fuelType,
-//                         transmission: vehicle.transmission,
-//                         color: vehicle.exteriorColour || "Unknown",
-//                         registrationNumber: vehicle.registrationNumber,
-//                         kilometersAtSale: vehicle.kilometers,
-//                     },
-//                     // Agar aapke paas buyer details req.body mein aa rahi hain, toh unko yahan map karein
-//                     buyerSnapshot: {
-//                         name: req.body.buyerName || "Unknown",
-//                         phone: req.body.buyerPhone || "0000000000",
-//                     },
-//                     pricing: {
-//                         originalPrice: vehicle.askingPrice,
-//                         finalSalePrice: vehicle.soldPrice || vehicle.askingPrice, // Yahan final sold price dalni chahiye
-//                         paymentStatus: "pending" // By default pending
-//                     },
-//                     saleDate: new Date(),
-//                     createdBy: req.user._id
-//                 };
-
-//                 await Sale.create(salePayload);
-//             }
-//         }
-
-//         return ok(res, vehicle, `Vehicle marked as ${status}`);
-//     } catch (err) {
-//         next(err);
-//     }
-// };
-
 
 export const updateStatus = async (req, res, next) => {
     try {

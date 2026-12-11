@@ -269,124 +269,6 @@ export const createPaymentOrder = async (req, res, next) => {
   }
 };
 
-/* ============================================================
-   PUBLIC — Verify payment (client callback)
-   POST /api/v1/payments/public/verify
-   Body: { paymentId, razorpay_order_id, razorpay_payment_id, razorpay_signature }
-   ============================================================ */
-// export const verifyPayment = async (req, res, next) => {
-//   const session = await mongoose.startSession();
-//   session.startTransaction();
-//   let transactionCommitted = false;
-
-//   try {
-//     const { paymentId, razorpay_order_id, razorpay_payment_id, razorpay_signature } = req.body;
-
-//     if (!paymentId || !razorpay_order_id || !razorpay_payment_id || !razorpay_signature) {
-//       throw new Error("All payment fields are required");
-//     }
-
-//     const payment = await Payment.findOne({ paymentId }).session(session);
-//     if (!payment) throw new Error("Payment record not found");
-
-//     if (payment.status === "paid") {
-//       await session.commitTransaction();
-//       transactionCommitted = true;
-//       return ok(res, {
-//         paymentId: payment.paymentId,
-//         reservationId: payment.reservation,
-//         status: payment.status,
-//         invoiceNumber: payment.invoiceNumber,
-//       }, "Payment already verified");
-//     }
-
-//     if (payment.gatewayOrderId !== razorpay_order_id) {
-//       throw new Error("Order ID mismatch");
-//     }
-
-//     const expected = crypto
-//       .createHmac("sha256", process.env.RAZORPAY_KEY_SECRET)
-//       .update(`${razorpay_order_id}|${razorpay_payment_id}`)
-//       .digest("hex");
-
-//     if (expected !== razorpay_signature) {
-//       payment.status = "failed";
-//       payment.failedAt = new Date();
-//       payment.failureReason = "Invalid payment signature";
-//       await payment.save({ session });
-//       await session.commitTransaction();          // ✅ persist the failure
-//       transactionCommitted = true;
-//       return fail(res, "Invalid payment signature", 400);
-//     }
-
-//     const rzp = getRazorpay();
-//     const rzPayment = await rzp.payments.fetch(razorpay_payment_id);
-
-//     if (Number(rzPayment.amount) !== Math.round(payment.amount * 100)) {
-//       payment.status = "failed";
-//       payment.failedAt = new Date();
-//       payment.failureReason = "Amount mismatch";
-//       await payment.save({ session });
-//       await session.commitTransaction();
-//       transactionCommitted = true;
-//       return fail(res, "Amount mismatch", 400);
-//     }
-
-//     payment.gatewayPaymentId = razorpay_payment_id;
-//     payment.gatewaySignature = razorpay_signature;
-//     payment.status = "paid";
-//     payment.paidAt = new Date();
-//     payment.signatureVerified = true;
-//     payment.paymentMethod = rzPayment.method || null;
-//     payment.methodDetails = {
-//       type: rzPayment.method,
-//       bank: rzPayment.bank || null,
-//       wallet: rzPayment.wallet || null,
-//       cardLast4: rzPayment.card?.last4 || null,
-//       vpa: rzPayment.vpa || null,
-//       network: rzPayment.card?.network || null,
-//     };
-//     payment.gatewayFee = (rzPayment.fee || 0) / 100;
-//     payment.invoiceNumber = await generateReceiptNumber();
-//     payment.providerResponse = rzPayment;
-//     await payment.save({ session });
-
-//     // ✅ fetch reservation BEFORE committing
-//     const reservation = await Reservation.findById(payment.reservation).session(session);
-//     if (!reservation) throw new Error("Reservation not found for payment");
-
-//     try {
-//       await handleSuccessfulPayment(payment, { session, reservation });
-//     } catch (e) {
-//       // rollback payment too — safer than leaving paid-but-unconfirmed
-//       await session.abortTransaction();
-//       console.error("Reservation confirm failed, rolled back:", e);
-//       return fail(res, "Payment verified but reservation update failed. Contact support.", 500);
-//     }
-
-//     await session.commitTransaction();
-//     transactionCommitted = true;
-
-//     notifyPaymentSuccess(payment, reservation).catch(console.error);
-
-//     return ok(res, {
-//       paymentId: payment.paymentId,
-//       reservationId: payment.reservation,
-//       amount: payment.amount,
-//       status: payment.status,
-//       invoiceNumber: payment.invoiceNumber,
-//     }, "Payment verified successfully");
-
-//   } catch (err) {
-//     if (!transactionCommitted && session.inTransaction()) {
-//       await session.abortTransaction();
-//     }
-//     console.error("Verify payment error:", err.message);
-//     return fail(res, err.message || "Payment verification failed", 400);
-//   } finally {
-//     await session.endSession();
-//   }
-// };
 
 export const verifyPayment = async (req, res, next) => {
   const session = await mongoose.startSession();
@@ -540,11 +422,7 @@ export const verifyPayment = async (req, res, next) => {
     await session.endSession();
   }
 };
-/* ============================================================
-   PUBLIC — Report payment failure (client-side cancel)
-   POST /api/v1/payments/public/failed
-   Body: { paymentId, reason? }
-   ============================================================ */
+
 export const reportPaymentFailure = async (req, res, next) => {
   try {
     const { paymentId, reason } = req.body;
@@ -575,11 +453,6 @@ export const reportPaymentFailure = async (req, res, next) => {
   }
 };
 
-/* ============================================================
-   WEBHOOK — Razorpay server-to-server
-   POST /api/v1/payments/webhook/razorpay
-   NOTE: mount with express.raw() BEFORE express.json()
-   ============================================================ */
 export const razorpayWebhook = async (req, res) => {
   const session = await mongoose.startSession();
 
@@ -712,10 +585,6 @@ export const razorpayWebhook = async (req, res) => {
   }
 };
 
-/* ============================================================
-   CRM — List payments
-   GET /api/v1/payments
-   ============================================================ */
 export const listPayments = async (req, res, next) => {
   try {
     const page = Number(req.query.page) || 1;
@@ -764,9 +633,6 @@ export const listPayments = async (req, res, next) => {
   }
 };
 
-/* ============================================================
-   CRM — Get single payment
-   ============================================================ */
 export const getPayment = async (req, res, next) => {
   try {
     const payment = await Payment.findById(req.params.id)
@@ -784,11 +650,6 @@ export const getPayment = async (req, res, next) => {
   }
 };
 
-/* ============================================================
-   CRM — Refund a payment (BRD 8.2)
-   PATCH /api/v1/payments/:id/refund
-   Body: { amount, reason }
-   ============================================================ */
 export const refundPayment = async (req, res, next) => {
   const session = await mongoose.startSession();
   session.startTransaction();
@@ -888,10 +749,6 @@ export const refundPayment = async (req, res, next) => {
   }
 };
 
-/* ============================================================
-   CRM — Retry a failed payment (creates new Razorpay order)
-   POST /api/v1/payments/:id/retry
-   ============================================================ */
 export const retryPayment = async (req, res, next) => {
   try {
     const payment = await Payment.findById(req.params.id);

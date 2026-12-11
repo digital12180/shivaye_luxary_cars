@@ -20,9 +20,27 @@ import followUpRoutes from "./routes/followUp.routes.js"
 import userPermissionRoutes from "./routes/permission.routes.js"
 import roleRoutes from "./routes/role.routes.js"
 import sellRequestRoutes from "./routes/sellRequest.routes.js";
+import { wa } from "./utils/whatsapp.js"
+
 
 import { notFound, errorHandler } from "./middleware/error.middleware.js";
+import services from './services/appservice.email.js';
 
+// 1. Email OTP test
+await services.email.sendTestEmail();
+
+// 2. WhatsApp template test (enquiry template)
+await services.whatsapp.sendLeadCreateMessage(
+  '+919876543210',
+  'Test Customer',
+  'Mercedes S-Class',
+  'test@example.com'
+);
+const r = await wa.sendLeadCreateMessage("+919876543210","car1", "cars");
+
+// 3. Verify SID wala function safely return karega null
+// const r = await services.otp.sendWhatsAppOtpVerify('+919876543210');
+console.log(r);  // null — crash nahi hua ✅
 const app = express();
 
 // ✅ Allowed origins

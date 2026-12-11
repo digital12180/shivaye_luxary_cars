@@ -114,7 +114,7 @@ async function sendOTP(toNumber) {
         const verification = await client.verify.v2
             .services(process.env.TWILIO_VERIFY_SERVICE_SID)
             .verifications.create({
-                to: `whatsapp:${toNumber}`, // Verify mein channel ke sath whatsapp prefix lagta hai
+                to: `${toNumber}`, // Verify mein channel ke sath whatsapp prefix lagta hai
                 channel: 'whatsapp',
             });
         console.log(`✅ OTP sent to ${toNumber}`);

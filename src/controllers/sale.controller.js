@@ -32,13 +32,7 @@ const bumpCampaignMetric = async (campaignId, field, delta) => {
     }
 };
 
-/* ============================================================
-   CRM — Create Sale
-   POST /api/v1/sales
-   Body: { vehicle, customer, lead?, reservation?, salesExecutive?,
-           pricing, saleType, source, deliveryDate?, notes,
-           warranty?, exchange?, finance?, documents? }
-   ============================================================ */
+
 export const createSale = async (req, res, next) => {
     try {
         const { vehicle: vehicleId, customer: customerId, lead: leadId } = req.body;
@@ -164,12 +158,6 @@ export const createSale = async (req, res, next) => {
     }
 };
 
-/* ============================================================
-   CRM — List sales
-   GET /api/v1/sales
-   Query: status, paymentStatus, salesExecutive, brand, source,
-          fromDate, toDate, search, page, limit
-   ============================================================ */
 export const listSales = async (req, res, next) => {
     try {
         const page = Number(req.query.page) || 1;
